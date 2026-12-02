@@ -6,6 +6,18 @@ global:
   environment_variables:
     - name: TANGO_TELEMETRY_ENABLE
       value: "on"
+    - name: OTEL_EXPERIMENTAL_RESOURCE_DETECTORS
+      value: "process"
+    - name: PYTANGO_TELEMETRY_CLIENT_SERVICE_NAME
+      value: "dishlmc.dev"
+    - name: TANGO_TELEMETRY_TRACES_EXPORTER
+      value: "grpc"
+    - name: TANGO_TELEMETRY_TRACES_ENDPOINT
+      value: "grpc://{{ .Release.Name }}-tempo:4317"
+    - name: TANGO_TELEMETRY_LOGS_EXPORTER
+      value: "http"
+    - name: TANGO_TELEMETRY_LOGS_ENDPOINT
+      value: "http://{{ .Release.Name }}-loki:3100/otlp/v1/logs"
 
 ska-tango-base:
   enabled: true
