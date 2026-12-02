@@ -3,9 +3,29 @@ global:
   operator: true
   dishes: ["001", "MKT111"]
   station_ids: ["s1"] # station ids of the meerkat weather stations
+  environment_variables:
+    - name: TANGO_TELEMETRY_ENABLE
+      value: on
 
 ska-tango-base:
   enabled: true
+
+ska-tango-exporter:
+  tango_exporter:
+    collector:
+        enabled: false
+    eventsCollector:
+      enabled: false
+    graph:
+      enabled: false
+  prometheus:
+    replicas: 0
+  loki:
+    enabled: true
+  tempo:
+    enabled: true
+  tangogql:
+    enabled: false
 
 ska-mid-dish-ds-manager:
   enabled: true
@@ -29,7 +49,7 @@ ska-mid-meerkat-wms-tango-device:
   deviceServers:
     meerkatwms:
       enabled: true
-  
+
 # Meerkat weather simulator
 ska-mid-meerkat-wms-simulator:
   enabled: true

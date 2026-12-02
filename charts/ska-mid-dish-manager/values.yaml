@@ -44,6 +44,23 @@ dsconfig:
     tag: 1.9.2
     pullPolicy: IfNotPresent
 
+ska-tango-exporter:
+  tango_exporter:
+    collector:
+        enabled: false
+    eventsCollector:
+      enabled: false
+    graph:
+      enabled: false
+  prometheus:
+    replicas: 0
+  loki:
+    enabled: false
+  tempo:
+    enabled: false
+  tangogql:
+    enabled: false
+
 dishmanager:
   image:
     registry: artefact.skao.int
@@ -68,7 +85,7 @@ dishmanager:
     fqdn: ""
     domain_name: "mid-dish"
     family_name: "ds-manager"
-  
+
   ap_manager:
     # To configure dish manager to control an AP instance (and not a DS Manager instance) set the expected
     # complete AP fqdn or the AP TRL domain and family properties here, else the AP Manager monitoring will be disabled
