@@ -15,7 +15,7 @@ classifiers = [
 ]
 requires-python = ">=3.14,<3.15"
 dependencies = [
-    "pytango>=10.3.1,<11.0.0",
+    "pytango[telemetry]>=10.3.1,<11.0.0",
     "numpy>=2.3",
     "ska-control-model>=1.4.0",
     "ska-ser-logging>=0.4.1",
@@ -27,6 +27,9 @@ dependencies = [
     "ska-mid-dish-dcp-lib>=0.0.9,<0.0.10",
     "requests>=2.34.2,<3.0.0",
     "opentelemetry-api>=1.45.3",
+    "opentelemetry-exporter-otlp-proto-grpc>=1.45.3",
+    "opentelemetry-exporter-otlp-proto-http>=1.45.3",
+    "opentelemetry-sdk>=1.45.3",
 ]
 
 [project.urls]

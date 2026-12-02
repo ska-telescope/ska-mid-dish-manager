@@ -1144,6 +1144,14 @@ wheels = [
     { url = "https://files.pythonhosted.org/packages/f5/91/3409d6a4e867fd6d540b59a6e7749af73378fa82618ae1b3212419377ec8/pytango-10.3.1-cp314-cp314-win_amd64.whl", hash = "sha256:e1c8baf75d363e8ed865b3467c2cec93ee73cbd1d1d100c5d7a8ea0ec9364f4e", size = 5276723, upload-time = "2026-07-20T15:46:40.715Z" },
 ]
 
+[package.optional-dependencies]
+telemetry = [
+    { name = "opentelemetry-api" },
+    { name = "opentelemetry-exporter-otlp-proto-grpc" },
+    { name = "opentelemetry-exporter-otlp-proto-http" },
+    { name = "opentelemetry-sdk" },
+]
+
 [[package]]
 name = "pytest"
 version = "7.4.4"
@@ -1456,7 +1464,10 @@ dependencies = [
     { name = "networkx" },
     { name = "numpy" },
     { name = "opentelemetry-api" },
-    { name = "pytango" },
+    { name = "opentelemetry-exporter-otlp-proto-grpc" },
+    { name = "opentelemetry-exporter-otlp-proto-http" },
+    { name = "opentelemetry-sdk" },
+    { name = "pytango", extra = ["telemetry"] },
     { name = "requests" },
     { name = "rule-engine" },
     { name = "ska-control-model" },
@@ -1510,7 +1521,10 @@ requires-dist = [
     { name = "networkx", specifier = ">=2.6.3,<3.0.0" },
     { name = "numpy", specifier = ">=2.3" },
     { name = "opentelemetry-api", specifier = ">=1.45.3" },
-    { name = "pytango", specifier = ">=10.3.1,<11.0.0" },
+    { name = "opentelemetry-exporter-otlp-proto-grpc", specifier = ">=1.45.3" },
+    { name = "opentelemetry-exporter-otlp-proto-http", specifier = ">=1.45.3" },
+    { name = "opentelemetry-sdk", specifier = ">=1.45.3" },
+    { name = "pytango", extras = ["telemetry"], specifier = ">=10.3.1,<11.0.0" },
     { name = "requests", specifier = ">=2.34.2,<3.0.0" },
     { name = "rule-engine", specifier = "==3.5.0" },
     { name = "ska-control-model", specifier = ">=1.4.0" },

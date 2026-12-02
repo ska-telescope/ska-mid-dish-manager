@@ -5,7 +5,7 @@ global:
   station_ids: ["s1"] # station ids of the meerkat weather stations
   environment_variables:
     - name: TANGO_TELEMETRY_ENABLE
-      value: on
+      value: "on"
 
 ska-tango-base:
   enabled: true
