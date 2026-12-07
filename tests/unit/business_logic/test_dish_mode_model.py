@@ -79,6 +79,18 @@ def test_model_transitions_only_use_known_modes(dish_mode_model):
         ("OPERATE", "ConfigureBand5a"),
         ("OPERATE", "ConfigureBand5b"),
         ("OPERATE", "ConfigureBand"),
+        ("UNKNOWN", "SetStandbyLPMode"),
+        ("UNKNOWN", "SetStandbyFPMode"),
+        ("UNKNOWN", "SetStowMode"),
+        ("UNKNOWN", "SetMaintenanceMode"),
+        ("UNKNOWN", "ConfigureBand1"),
+        ("UNKNOWN", "ConfigureBand2"),
+        ("UNKNOWN", "ConfigureBand3"),
+        ("UNKNOWN", "ConfigureBand4"),
+        ("UNKNOWN", "ConfigureBand5a"),
+        ("UNKNOWN", "ConfigureBand5b"),
+        ("UNKNOWN", "ConfigureBand6"),
+        ("UNKNOWN", "ConfigureBand"),
     ],
 )
 def test_model_dish_mode_transition_accuracy(dish_mode_model, current_mode, requested_command):
@@ -138,3 +150,43 @@ def test_model_dish_mode_transition_not_allowed(dish_mode_model, current_mode, r
             requested_command,
             component_state={"dishmode": current_mode},
         )
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize(
+    "dish_mode",
+    [DishMode.STANDBY_FP, DishMode.UNKNOWN, DishMode.OPERATE],
+)
+def test_set_operate_mode_allowed(dish_mode_model, dish_mode):
+    """SetOperateMode is allowed from STANDBY_FP and UNKNOWN, and in OPERATE."""
+    assert dish_mode_model.is_command_allowed(
+        "SetOperateMode", component_state={"dishmode": dish_mode}
+    )
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize(
+    "dish_mode",
+    [DishMode.STANDBY_LP, DishMode.STOW, DishMode.MAINTENANCE, DishMode.CONFIG],
+)
+def test_set_operate_mode_not_allowed(dish_mode_model, dish_mode):
+    """SetOperateMode is rejected from the other dish modes."""
+    with pytest.raises(CommandNotAllowedError, match="STANDBY_FP, UNKNOWN or OPERATE"):
+        dish_mode_model.is_command_allowed(
+            "SetOperateMode", component_state={"dishmode": dish_mode}
+        )
+
+
+@pytest.mark.unit
+def test_every_mode_transition_allowed_from_unknown(dish_mode_model):
+    """From UNKNOWN, every command that leads into some mode is allowed."""
+    commands_into_a_mode = {
+        command
+        for (_, to_mode), commands in dish_mode_model.transitions.items()
+        if to_mode != "UNKNOWN"
+        for command in commands
+    }
+    for command in commands_into_a_mode:
+        assert dish_mode_model.is_command_allowed(
+            command, component_state={"dishmode": DishMode.UNKNOWN}
+        ), command

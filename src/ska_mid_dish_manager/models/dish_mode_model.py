@@ -6,6 +6,10 @@ commands (such as Track and Slew) have their own checks on the component state.
 
 A command whose target mode is the dish's current mode is also allowed, so repeating a
 command (for example SetStowMode while already in STOW) succeeds instead of being rejected.
+
+From UNKNOWN every mode transition command is allowed. The dish mode is UNKNOWN when it
+cannot be worked out from the sub-devices (for example while the dish changes band), so a
+command that leads to a known mode is the way to recover.
 """
 
 from typing import Any, Callable, Dict
@@ -74,6 +78,16 @@ def _build_transitions() -> dict[tuple[str, str], tuple[str, ...]]:
     for mode in DISH_MODE_NODES:
         if mode != "SHUTDOWN":
             transitions[(mode, "SHUTDOWN")] = ()
+
+    # From Unknown to any mode: every command that leads into a mode is allowed.
+    # SetOperateMode has its own check (see _is_set_operate_mode_allowed).
+    for to_mode in DISH_MODE_NODES:
+        commands_into_mode: dict[str, None] = {}  # ordered, without duplicates
+        for (_, transition_to_mode), transition_commands in transitions.items():
+            if transition_to_mode == to_mode:
+                commands_into_mode.update(dict.fromkeys(transition_commands))
+        if to_mode != "UNKNOWN" and commands_into_mode:
+            transitions[("UNKNOWN", to_mode)] = tuple(commands_into_mode)
 
     return transitions
 
@@ -209,9 +223,15 @@ class DishModeModel:
             )
 
     def _is_set_operate_mode_allowed(self, component_state: Dict) -> None:
-        # Allowed from STANDBY_FP, or in OPERATE, where the dish is already in the target mode
-        if component_state["dishmode"] not in (DishMode.STANDBY_FP, DishMode.OPERATE):
+        # Allowed from STANDBY_FP, from UNKNOWN (like every mode transition), or in OPERATE,
+        # where the dish is already in the target mode
+        if component_state["dishmode"] not in (
+            DishMode.STANDBY_FP,
+            DishMode.UNKNOWN,
+            DishMode.OPERATE,
+        ):
             raise CommandNotAllowedError(
                 "Set operate mode command rejected for current dishMode. "
-                "Set operate mode command is allowed for dishMode STANDBY_FP or OPERATE"
+                "Set operate mode command is allowed for dishMode STANDBY_FP, UNKNOWN or "
+                "OPERATE"
             )

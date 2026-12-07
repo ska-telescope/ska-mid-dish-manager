@@ -16,6 +16,7 @@ This project adheres to `Semantic Versioning <http://semver.org/>`_.
   - Clients relying on Abort to stop the dish should use AbortScan.
 
 - Added a migration guide for DishManager clients (User Guide > Migrating clients).
+- All dish mode commands are now allowed from UNKNOWN dishMode, not only SetStowMode.
 
 
 Version 12.0.1

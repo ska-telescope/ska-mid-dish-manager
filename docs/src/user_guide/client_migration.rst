@@ -86,11 +86,13 @@ commands that are allowed:
 
 .. code-block:: text
 
-   ConfigureBand3 not allowed in UNKNOWN dishMode.
-   Commands allowed from UNKNOWN are: ['SetStowMode'].
+   SetStandbyFPMode not allowed in MAINTENANCE dishMode.
+   Commands allowed from MAINTENANCE are: ['SetMaintenanceMode', 'SetStowMode'].
 
 A command is also allowed when the dish is already in the mode the command leads to, so
 repeating a mode command is not an error.
+
+From ``UNKNOWN`` every mode command is allowed so a dish whose mode cannot be determined can always be commanded back to a known mode.
 
 Long running commands are checked a second time just before they start. If the dish
 mode changed while the command was queued, the command does not run and ``lrcFinished``
@@ -108,9 +110,7 @@ Two points about waiting for a command:
 
 * **Wait for the result in lrcFinished, not for an attribute or progress message.**
   ``ConfigureBand`` from ``OPERATE`` reports the new ``configuredBand`` and the
-  ``ConfigureBand<N> complete`` progress message before its final ``SetOperateMode``
-  step. A command sent at that point can be rejected, because ``dishMode`` can be
-  ``UNKNOWN`` while the dish finishes changing band.
+  ``ConfigureBand<N> complete`` progress message before its final ``SetOperateMode`` step.
 * **Do not match exact progress or result text.** Messages are for operators and can
   change between releases. Use the ``ResultCode``. Timeouts now read
   ``Action '<name>' timed out ...`` followed by details that vary.
