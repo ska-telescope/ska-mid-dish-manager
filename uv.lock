@@ -1311,7 +1311,7 @@ requires-dist = [
     { name = "ska-control-model", specifier = ">=1.4.0" },
     { name = "ska-mid-dish-dcp-lib", specifier = ">=0.0.9,<0.0.10" },
     { name = "ska-ser-logging", specifier = ">=0.4.1" },
-    { name = "ska-tango-base", git = "https://gitlab.com/ska-telescope/ska-tango-base.git?branch=main" },
+    { name = "ska-tango-base", specifier = "==1.8.0" },
     { name = "typing-extensions", specifier = ">=4.3.0" },
 ]
 
@@ -1377,8 +1377,8 @@ wheels = [
 
 [[package]]
 name = "ska-tango-base"
-version = "1.8.0.dev0"
-source = { git = "https://gitlab.com/ska-telescope/ska-tango-base.git?branch=main#f7a53a61bc2e76503d65bb691aa8d48fb3044217" }
+version = "1.8.0"
+source = { registry = "https://artefact.skao.int/repository/pypi-internal/simple" }
 dependencies = [
     { name = "debugpy" },
     { name = "jsonschema" },
@@ -1387,6 +1387,10 @@ dependencies = [
     { name = "ska-control-model" },
     { name = "ska-ser-logging" },
     { name = "transitions" },
+]
+sdist = { url = "https://artefact.skao.int/repository/pypi-internal/packages/ska-tango-base/1.8.0/ska_tango_base-1.8.0.tar.gz", hash = "sha256:c5a7920890c2dda008c735807d242de2b8f39af9cea52b291b1c8705babdddde", size = 177244, upload-time = "2026-11-30T13:33:29.736Z" }
+wheels = [
+    { url = "https://artefact.skao.int/repository/pypi-internal/packages/ska-tango-base/1.8.0/ska_tango_base-1.8.0-py3-none-any.whl", hash = "sha256:3c0505e33c7dac821cc5df0b89980f86d96f5ffbbe1ebe866302f3d76b3c36e5", size = 216780, upload-time = "2026-11-30T13:33:29.371Z" },
 ]
 
 [[package]]

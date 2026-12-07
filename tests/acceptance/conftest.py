@@ -17,7 +17,6 @@ from ska_mid_dish_manager.models.dish_enums import (
 )
 from tests.utils import (
     EventPrinter,
-    EventStore,
     TrackedDevice,
     remove_subscriptions,
     setup_subscriptions,
@@ -317,11 +316,7 @@ def reset_dish_to_standby(
             power_state_events.wait_for_value(DSPowerState.FULL_POWER, timeout=20)
             update_messages.append("Got DS to FP")
 
-        # dish mode passes through UNKNOWN while the sub-devices settle after
-        # the changes above, and SetStandbyFPMode is rejected in those modes.
-        # so wait for a mode it is allowed from before requesting it.
-        dish_mode = _wait_for_settled_dish_mode(dish_manager_proxy, timeout=30)
-        if dish_mode != DishMode.STANDBY_FP:
+        if dish_manager_proxy.dishMode != DishMode.STANDBY_FP:
             # drop earlier events so an old STANDBY_FP event can't satisfy the wait
             dish_mode_events.clear_queue()
             dish_manager_proxy.SetStandbyFPMode()
@@ -339,40 +334,3 @@ def reset_dish_to_standby(
         remove_subscriptions(subscriptions)
 
     yield
-
-
-def _wait_for_settled_dish_mode(dish_manager_proxy, timeout: int = 60) -> DishMode:
-    """Wait for the dish mode to leave transient modes such as UNKNOWN and CONFIG.
-
-    The subscription delivers the current dish mode first, so this returns straight
-    away if the dish is already settled.
-
-    :param dish_manager_proxy: proxy to the dish manager
-    :param timeout: how long to wait for each dishMode event, in seconds
-    :raises RuntimeError: if no event with a settled dish mode arrives in time
-    :return: the settled dish mode
-    """
-    _SETTLED_DISH_MODES = (
-        DishMode.STANDBY_LP,
-        DishMode.STANDBY_FP,
-        DishMode.STOW,
-        DishMode.OPERATE,
-    )
-    settled_modes: list[DishMode] = []
-
-    def is_settled(value) -> bool:
-        dish_mode = DishMode(value)
-        if dish_mode in _SETTLED_DISH_MODES:
-            settled_modes.append(dish_mode)
-            return True
-        return False
-
-    dish_mode_events = EventStore()
-    subscriptions = setup_subscriptions(
-        dish_manager_proxy, {"dishMode": dish_mode_events}, reset_queue=False
-    )
-    try:
-        dish_mode_events.wait_for_condition(is_settled, timeout=timeout)
-    finally:
-        remove_subscriptions(subscriptions)
-    return settled_modes[-1]
