@@ -3,10 +3,12 @@
 import asyncio
 import logging
 import os
+import time
 
 import pytest
 import tango
 from aiokatcp import Client
+from ska_control_model import CommunicationStatus
 from ska_ser_logging import configure_logging
 
 from ska_mid_dish_manager.models.constants import DEFAULT_ACTION_TIMEOUT_S
@@ -26,6 +28,65 @@ configure_logging()
 logger = logging.getLogger(__name__)
 
 DEFAULT_MK_WEATHER_SIMULATOR_PORT = "7147"
+SUB_DEVICE_CONNECTION_TIMEOUT_S = 300
+
+
+def _is_device_defined(device_fqdn: str) -> bool:
+    """Return whether a device is defined in the Tango database (i.e. deployed)."""
+    try:
+        tango.DeviceProxy(device_fqdn)
+    except tango.DevFailed:
+        return False
+    return True
+
+
+@pytest.fixture(scope="session", autouse=True)
+def wait_for_sub_device_connections(dish_manager_device_fqdn, b5dc_device_fqdn, wms_device_fqdn):
+    """Wait for DishManager to be connected to its sub-devices before any test runs.
+
+    k8s-wait only waits for the DishManager device servers. Straight after a deployment
+    the DS manager can still be connecting to the DSC, and DishManager to its
+    sub-devices, so the first test's fixtures would read sub-device attributes that have
+    no value yet.
+
+    Checks the <x>ConnectionState attributes on DishManager, skipping sub-devices that are
+    not deployed (B5DC and WMS are not in every deployment) or that DishManager ignores.
+    """
+    dish_manager_proxy = tango.DeviceProxy(dish_manager_device_fqdn)
+
+    connection_attributes = ["dsConnectionState", "dscConnectionState"]
+    if not dish_manager_proxy.ignoreSpf:
+        connection_attributes.append("spfConnectionState")
+    if not dish_manager_proxy.ignoreSpfrx:
+        connection_attributes.append("spfrxConnectionState")
+    if not dish_manager_proxy.ignoreB5dc and _is_device_defined(b5dc_device_fqdn):
+        connection_attributes.append("b5dcConnectionState")
+    if _is_device_defined(wms_device_fqdn):
+        connection_attributes.append("wmsConnectionState")
+
+    def not_established() -> dict[str, str]:
+        states = {}
+        for attribute in connection_attributes:
+            try:
+                state = CommunicationStatus(dish_manager_proxy.read_attribute(attribute).value)
+            except tango.DevFailed as err:
+                states[attribute] = err.args[0].desc.strip()
+                continue
+            if state != CommunicationStatus.ESTABLISHED:
+                states[attribute] = state.name
+        return states
+
+    deadline = time.time() + SUB_DEVICE_CONNECTION_TIMEOUT_S
+    waiting = not_established()
+    while waiting and time.time() < deadline:
+        time.sleep(1)
+        waiting = not_established()
+    if waiting:
+        raise RuntimeError(
+            f"DishManager not connected to its sub-devices after "
+            f"{SUB_DEVICE_CONNECTION_TIMEOUT_S}s: {waiting}. "
+            f"DishManager status: {dish_manager_proxy.status()}"
+        )
 
 
 @pytest.fixture(scope="function", autouse=True)

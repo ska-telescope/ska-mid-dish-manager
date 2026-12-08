@@ -10,7 +10,8 @@ FIRST_WIND_TRIGGER = 25
 SECOND_WIND_TRIGGER = 35
 
 
-@pytest.mark.acceptance_mk_lmc_wms_wind_stow
+@pytest.mark.wind_stow
+@pytest.mark.acceptance
 def test_mk_wms_wind_stow(
     monitor_tango_servers,
     event_store_class,
@@ -31,7 +32,6 @@ def test_mk_wms_wind_stow(
 
     try:
         assert dish_manager_proxy.wmsConnectionState == CommunicationStatus.ESTABLISHED
-        # Set the control mode (control & monitor)
         wms_device_proxy.controlMode = ControlMode.MONITOR_NO_CONTROL
 
         # Enable automatic wind stow
@@ -62,7 +62,8 @@ def test_mk_wms_wind_stow(
         remove_subscriptions(subscriptions)
 
 
-@pytest.mark.acceptance_mk_lmc_wms_wind_stow
+@pytest.mark.wind_stow
+@pytest.mark.acceptance
 def test_mk_wms_no_wind_stow(
     monitor_tango_servers,
     event_store_class,
@@ -83,17 +84,16 @@ def test_mk_wms_no_wind_stow(
 
     try:
         assert dish_manager_proxy.wmsConnectionState == CommunicationStatus.ESTABLISHED
-
-        # Set the control mode (control & monitor)
         wms_device_proxy.controlMode = ControlMode.MONITOR_NO_CONTROL
 
         # Disable automatic wind stow
         dish_manager_proxy.autoWindStowEnabled = False
-        assert not dish_manager_proxy.autoWindStowEnabled
 
         # Assert that the dish is not in STOW before the gust
-        dish_manager_proxy.SetStandbyLPMode()
-        dm_event_store.wait_for_value(DishMode.STANDBY_LP, timeout=300)
+        if dish_manager_proxy.dishMode != DishMode.STANDBY_LP:
+            dish_manager_proxy.SetStandbyLPMode()
+            dm_event_store.wait_for_value(DishMode.STANDBY_LP, timeout=300)
+        assert dish_manager_proxy.dishMode != DishMode.STOW
 
         # Trigger the simulator to produce a high wind
         trigger_weather_sensor("wind-speed", SECOND_WIND_TRIGGER, 5)

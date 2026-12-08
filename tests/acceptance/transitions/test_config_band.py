@@ -426,7 +426,8 @@ def test_configure_band_json(
     remove_subscriptions(subscriptions)
 
 
-@pytest.mark.acceptance_incl_b5dc
+@pytest.mark.b5dc
+@pytest.mark.acceptance
 def test_configure_band_json_with_b5dc_fanout(
     monitor_tango_servers,
     event_store_class,

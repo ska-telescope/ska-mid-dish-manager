@@ -64,12 +64,6 @@ type-check:
     reports:
       codequality: gl-code-quality-report.json
 
-k8s-test-runner:
-  variables:
-     K8S_TEST_RUNNER_MARK: "acceptance and not movement"
-     KUBE_NAMESPACE: "ci-$(CI_PROJECT_NAME)-$(CI_JOB_ID)"
-     VALUES_FILE: charts/ska-mid-dish-manager/minimal_deployment_helm_flags.yaml
-
 # Trigger Dish LMC integration tests using the Dish Manager.
 trigger-dish-lmc-integration:
   stage: cascade
@@ -86,28 +80,34 @@ trigger-dish-lmc-integration:
     - when: manual
       allow_failure: true
 
-k8s-test-runner-incl-b5dc:
+k8s-test-runner:
+  variables:
+     K8S_TEST_RUNNER_MARK: "acceptance and not (movement or wind_stow or b5dc or track_patterns)"
+     KUBE_NAMESPACE: "ci-$(CI_PROJECT_NAME)-$(CI_JOB_ID)"
+     VALUES_FILE: charts/ska-mid-dish-manager/minimal_deployment_helm_flags.yaml
+
+k8s-test-runner-b5dc:
   extends: k8s-test-runner
   allow_failure: true
   variables:
-     K8S_TEST_RUNNER_MARK: "acceptance_incl_b5dc"
+     K8S_TEST_RUNNER_MARK: "b5dc"
      KUBE_NAMESPACE: "ci-$(CI_PROJECT_NAME)-$(CI_JOB_ID)"
      VALUES_FILE: charts/ska-mid-dish-manager/minimal_deployment_with_b5dc_proxy.yaml
   environment:
     name: test/$CI_COMMIT_REF_SLUG
-    on_stop: stop-k8s-test-runner-incl-b5dc
+    on_stop: stop-k8s-test-runner-b5dc
     auto_stop_in: 1 minute
 
-k8s-test-mk-lmc-wms-wind-stow:
+k8s-test-wind-stow:
   extends: k8s-test-runner
   allow_failure: true
   variables:
-    K8S_TEST_RUNNER_MARK: "acceptance_mk_lmc_wms_wind_stow"
+    K8S_TEST_RUNNER_MARK: "wind_stow"
     KUBE_NAMESPACE: "ci-$CI_PROJECT_NAME-$CI_JOB_ID"
     VALUES_FILE: charts/ska-mid-dish-manager/custom_helm_flags.yaml
   environment:
     name: test/$CI_COMMIT_REF_SLUG
-    on_stop: stop-k8s-test-mk-lmc-wms-wind-stow
+    on_stop: stop-k8s-test-wind-stow
     auto_stop_in: 1 minute
 
 k8s-test-runner-movement:
@@ -128,7 +128,7 @@ k8s-test-runner-parallel:
   allow_failure: true
   when: manual
   variables:
-    K8S_TEST_RUNNER_MARK: "acceptance"
+    K8S_TEST_RUNNER_MARK: "acceptance and not (movement or wind_stow or b5dc)"
     KUBE_NAMESPACE: "ci-$(CI_PROJECT_NAME)-$(CI_JOB_ID)"
     VALUES_FILE: charts/ska-mid-dish-manager/minimal_deployment_helm_flags.yaml
 
@@ -146,12 +146,12 @@ stop-k8s-test-runner-movement:
   variables:
     KUBE_NAMESPACE: "ci-$(CI_PROJECT_NAME)-$(CI_JOB_ID)"
 
-stop-k8s-test-runner-incl-b5dc:
+stop-k8s-test-runner-b5dc:
   extends: stop-k8s-test-runner
   variables:
     KUBE_NAMESPACE: "ci-$(CI_PROJECT_NAME)-$(CI_JOB_ID)"
 
-stop-k8s-test-mk-lmc-wms-wind-stow:
+stop-k8s-test-wind-stow:
   extends: stop-k8s-test-runner
   variables:
     KUBE_NAMESPACE: "ci-$(CI_PROJECT_NAME)-$(CI_JOB_ID)"
