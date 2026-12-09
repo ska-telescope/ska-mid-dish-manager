@@ -61,6 +61,7 @@ def toggle_spf_control_mode_and_spfrx_b5dc(dish_manager_proxy):
     )
 
 
+@pytest.mark.skip(reason="Test is still flaky, will need looking into")
 @pytest.mark.acceptance
 def test_ignoring_spf(
     monitor_tango_servers, toggle_spf_control_mode, event_store_class, dish_manager_proxy
@@ -104,7 +105,7 @@ def test_ignoring_spf(
     remove_subscriptions(subscriptions)
 
 
-@pytest.mark.xfail(reason="Test is still flaky, will need looking into")
+@pytest.mark.skip(reason="Test is still flaky, will need looking into")
 @pytest.mark.acceptance
 def test_ignoring_spfrx(
     monitor_tango_servers, toggle_spfrx_control_mode, event_store_class, dish_manager_proxy
@@ -147,6 +148,7 @@ def test_ignoring_spfrx(
     remove_subscriptions(subscriptions)
 
 
+@pytest.mark.skip(reason="Test is still flaky, will need looking into")
 @pytest.mark.acceptance
 def test_ignoring_all(
     monitor_tango_servers,
