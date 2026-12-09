@@ -46,8 +46,8 @@ A command rejected because of ``controlMode`` raises ``DevFailed`` with
 ``SyncComponentStates``), and is recorded on ``lastCommandFailure``.
 
 Attribute writes follow the same rule: writing any DishManager attribute needs
-``MONITOR_AND_CONTROL``, except ``ignoreSpf``, ``ignoreSpfrx`` and ``ignoreB5dc``, which only
-need monitoring. A rejected write raises ``DevFailed`` with the same message. Reading
+``MONITOR_AND_CONTROL``, except ``spfControlMode``, ``spfrxControlMode`` and
+``b5dcControlMode``, which only need monitoring. A rejected write raises ``DevFailed`` with the same message. Reading
 attributes is not affected.
 
 ``Abort`` and ``AbortScan`` are always accepted so that queued work can be cancelled.

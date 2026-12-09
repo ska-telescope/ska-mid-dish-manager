@@ -9,7 +9,7 @@ reported by the DS, SPF and SPFRx devices.
 
    * For the case where devices are `set to ignored`, the conditions below are evaluated with the ignored device(s) removed from consideration.
 
-    * Devices that can be ignored are SPF and/or SPFRX by setting dish manager attributes `ignoreSpf` and/or `ignoreSpfrx` to `True`.  
+    * Devices that can be ignored are SPF and/or SPFRX by setting dish manager attributes `spfControlMode` and/or `spfrxControlMode` to `NO_MONITOR_NO_CONTROL`.  
 
    * Conditions are evaluated in `order of precedence`, with the first matching condition determining the health state.
    * If none of the conditions below are met, the health state defaults to ``UNKNOWN``. 
@@ -84,16 +84,16 @@ under which their states will not be considered.
   
    * - `spfConnectionState`
      - `Dish Manager` to/from `SPF controller`
-     - `ignoreSpf` == `True`
+     - `spfControlMode` == `NO_MONITOR_NO_CONTROL`
   
    * - `spfrxConnectionState`
      - `Dish Manager` to/from `SPFRx`
-     - `ignoreSpfrx` == `True`
+     - `spfrxControlMode` == `NO_MONITOR_NO_CONTROL`
 
    * - `b5dcConnectionState`
      - `Dish Manager` to/from `B5dc Proxy`
-     - `ignoreB5dc` == `True` OR If no configured B5dc Proxy TRL is setup to be monitored
+     - `b5dcControlMode` == `NO_MONITOR_NO_CONTROL` OR If no configured B5dc Proxy TRL is setup to be monitored
   
    * - `b5dcServerConnectionState`
      - `B5dc Proxy` to/from `B5dc Server`
-     - `ignoreB5dc` == `True` OR If no configured B5dc Proxy TRL is setup to be monitored
+     - `b5dcControlMode` == `NO_MONITOR_NO_CONTROL` OR If no configured B5dc Proxy TRL is setup to be monitored

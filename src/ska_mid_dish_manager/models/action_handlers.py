@@ -199,6 +199,27 @@ class ActionHandler:
             f"{cmd.device}.{cmd.command_name}": cmd.status.name for cmd in self.fanned_out_commands
         }
 
+    @staticmethod
+    def _failed_command_result(cmd: Any, message: str) -> Tuple[ResultCode, str]:
+        """Return the result to report for an action that failed because of a command.
+
+        A command that reported a failed result (e.g. a long running command that finished
+        FAILED or REJECTED) passes its own result code and message on, so the client sees
+        why it failed. Otherwise the action fails with the given message.
+
+        :param cmd: the fanned out command that failed
+        :param message: the action's failure message
+        :return: the result code and message for the action
+        """
+        if cmd.status == FannedOutCommandStatus.ABORTED:
+            return ResultCode.ABORTED, message
+        result_code = cmd.executed_cmd_result_code
+        if result_code in (ResultCode.FAILED, ResultCode.REJECTED, ResultCode.NOT_ALLOWED):
+            return result_code, str(cmd.executed_cmd_response)
+        if cmd.status == FannedOutCommandStatus.REJECTED:
+            return ResultCode.REJECTED, message
+        return ResultCode.FAILED, message
+
     def _trigger_failure(
         self,
         task_abort_event,
@@ -271,11 +292,9 @@ class ActionHandler:
         for cmd in self.fanned_out_commands:
             cmd.execute()
             if cmd.failed:
-                self._trigger_failure(
-                    task_abort_event,
-                    f"{self.action_name} failed {cmd.executed_cmd_response}",
-                )
-                return ResultCode.FAILED, f"{self.action_name} failed {cmd.executed_cmd_response}"
+                message = f"{self.action_name} failed {cmd.executed_cmd_response}"
+                self._trigger_failure(task_abort_event, message)
+                return self._failed_command_result(cmd, message)
 
             if cmd.status == FannedOutCommandStatus.IGNORED:
                 cmd.report_progress(self.progress_callback)
@@ -305,12 +324,13 @@ class ActionHandler:
 
             # Handle any failed fanned out command
             if any(cmd.failed for cmd in self.fanned_out_commands):
+                failed_command = next(cmd for cmd in self.fanned_out_commands if cmd.failed)
                 message = (
                     f"Action '{self.action_name}' failed. "
                     f"Fanned out commands: {self._command_statuses()}"
                 )
                 self._trigger_failure(task_abort_event, message)
-                return ResultCode.FAILED, message
+                return self._failed_command_result(failed_command, message)
 
             # Check if all commands have succeeded
             if all(cmd.successful for cmd in self.fanned_out_commands):
@@ -381,11 +401,9 @@ class SequentialActionHandler(ActionHandler):
                 continue
 
             if cmd.failed:
-                self._trigger_failure(
-                    task_abort_event,
-                    f"{self.action_name} failed {cmd.executed_cmd_response}",
-                )
-                return ResultCode.FAILED, f"{self.action_name} failed {cmd.executed_cmd_response}"
+                message = f"{self.action_name} failed {cmd.executed_cmd_response}"
+                self._trigger_failure(task_abort_event, message)
+                return self._failed_command_result(cmd, message)
 
             self.progress_callback(
                 progress_info=f"Running {cmd.command_name} on device {cmd.device}"
@@ -429,7 +447,7 @@ class SequentialActionHandler(ActionHandler):
                     f"{cmd.command_name} on device {cmd.device} failed."
                 )
                 self._trigger_failure(task_abort_event, message)
-                return ResultCode.FAILED, message
+                return self._failed_command_result(cmd, message)
 
             if cmd.successful:
                 self.progress_callback(

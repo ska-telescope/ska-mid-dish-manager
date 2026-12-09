@@ -8,16 +8,17 @@ This project adheres to `Semantic Versioning <http://semver.org/>`_.
 ## unreleased
 *************
 - Updated docker-compose deployment to include Meerkat weather related code.
-- Added manual job to run lmc integration test prior to dish manager release (cascading pipeline)
-- Added custom sub component's values i.e DS Manager and Simulator to enable the projects to trigger Dish Manager's pipeline for early integration testing
+- Added manual job to run lmc integration test prior to dish manager release (cascading pipeline).
+- Added custom sub component's values i.e DS Manager and Simulator to enable the projects to trigger Dish Manager's pipeline for early integration testing.
+- Removed the ignore attributes ignoreSpf, ignoreSpfrx and ignoreb5dc and replaced with spfControlMode, spfrxControlMode and b5dcControlMode attributes, respectively, to provide equivalent monitoring and control configurations as per (ADR-114).
+- Added support for monitoring and controlling a MeerKAT AP Manager instead of the DS Manager (APManagerDeviceFqdn property).
 - Migrated DishManager to the ska-tango-base future device interfaces (LRCMixin, ComponentManagerMixin, ControlModeMixin, ControllerInterface).
-- Abort now only cancels long running commands. Added the AbortScan command, which cancels long running commands and then runs the abort sequence 
+- Abort now only cancels long running commands. Added the AbortScan command, which cancels long running commands and then runs the abort sequence.
 
   - Clients relying on Abort to stop the dish should use AbortScan.
 
 - Added a migration guide for DishManager clients (User Guide > Migrating clients).
 - All dish mode commands are now allowed from UNKNOWN dishMode, not only SetStowMode.
-
 
 Version 12.0.1
 **************

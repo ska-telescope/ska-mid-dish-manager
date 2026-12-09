@@ -74,10 +74,16 @@ def test_configure_band_cmd_succeeds_when_dish_mode_is_standbyfp(
 
     [[_], [unique_id]] = device_proxy.command_inout(command, True)
 
+    # SetIndexPosition waits (up to INDEXER_POS_TIMEOUT) for the DS indexer to arrive
+    events = progress_event_store.wait_for_progress_update(
+        "Running SetIndexPosition on device DS", timeout=40
+    )
+    ds_cm._update_component_state(indexerposition=IndexerPosition[band_number])
+
     # The SPFRx waits poll the component state, so CONFIGURE must be held until the command
     # has seen it. Otherwise a quick CONFIGURE -> OPERATE change is missed and the wait times
     # out. The progress events are kept, since the waits below take them off the queue.
-    events = progress_event_store.wait_for_progress_update(
+    events += progress_event_store.wait_for_progress_update(
         "Running Wait for operatingMode.CONFIGURE on device SPFRX", timeout=40
     )
     spfrx_cm._update_component_state(operatingmode=SPFRxOperatingMode.CONFIGURE)
@@ -106,7 +112,9 @@ def test_configure_band_cmd_succeeds_when_dish_mode_is_standbyfp(
         "DS.SetIndexPosition started",
         f"Awaiting DS indexerposition change to {band_number}",
         "Running SetIndexPosition on device DS",
-        "SetIndexPosition on DS timeout is 0",
+        f"DS indexerposition changed to {band_number}",
+        "DS.SetIndexPosition completed",
+        f"{command}: SetIndexPosition on device DS completed",
         f"SPFRX.{command} started",
         f"Running {command} on device SPFRX",
         f"{command} on SPFRX timeout is 0",

@@ -7,6 +7,7 @@ from unittest.mock import MagicMock, Mock, call
 
 import pytest
 from ska_control_model import ResultCode, TaskStatus
+from ska_control_model.future import ControlMode
 
 from ska_mid_dish_manager.component_managers.dish_manager_cm import DishManagerComponentManager
 from ska_mid_dish_manager.models.dish_enums import (
@@ -50,6 +51,10 @@ def test_configureband_handler(
     )
     command_thread.start()
 
+    # SetIndexPosition waits (up to INDEXER_POS_TIMEOUT) for the DS indexer to arrive
+    wait_for_progress(task_cb, "Running SetIndexPosition on device DS")
+    ds_cm._update_component_state(indexerposition=IndexerPosition.B2)
+
     wait_for_progress(task_cb, "Running Wait for operatingMode.CONFIGURE on device SPFRX")
     spfrx_cm._update_component_state(operatingmode=SPFRxOperatingMode.CONFIGURE)
     wait_for_progress(task_cb, "SPFRX operatingmode changed to CONFIGURE")
@@ -81,7 +86,10 @@ def test_configureband_handler(
         progress_call("DS.SetIndexPosition started"),
         progress_call("Awaiting DS indexerposition change to B2"),
         progress_call("Running SetIndexPosition on device DS"),
-        progress_call("SetIndexPosition on DS timeout is 0"),
+        progress_call("Awaiting DS indexerposition change to B2"),
+        progress_call("DS indexerposition changed to B2"),
+        progress_call("DS.SetIndexPosition completed"),
+        progress_call("ConfigureBand2: SetIndexPosition on device DS completed"),
         progress_call("SPFRX.ConfigureBand2 started"),
         progress_call("Running ConfigureBand2 on device SPFRX"),
         progress_call("ConfigureBand2 on SPFRX timeout is 0"),
@@ -162,11 +170,14 @@ def test_configureband_json_handler_happy(
     )
     command_thread.start()
 
+    # SetIndexPosition waits (up to INDEXER_POS_TIMEOUT) for the DS indexer to arrive
+    wait_for_progress(task_cb, "Running SetIndexPosition on device DS")
+    ds_cm._update_component_state(indexerposition=IndexerPosition.B1)
+
     wait_for_progress(task_cb, "Running Wait for operatingMode.CONFIGURE on device SPFRX")
     spfrx_cm._update_component_state(operatingmode=SPFRxOperatingMode.CONFIGURE)
     wait_for_progress(task_cb, "SPFRX operatingmode changed to CONFIGURE")
     component_state_cb.wait_for_value("dishmode", DishMode.CONFIG)
-
     ds_cm._update_component_state(indexerposition=IndexerPosition.B1)
     spfrx_cm._update_component_state(configuredband=Band.B1)
     spf_cm._update_component_state(bandinfocus=SPFBandInFocus.B1)
@@ -192,7 +203,10 @@ def test_configureband_json_handler_happy(
         progress_call("DS.SetIndexPosition started"),
         progress_call("Awaiting DS indexerposition change to B1"),
         progress_call("Running SetIndexPosition on device DS"),
-        progress_call("SetIndexPosition on DS timeout is 0"),
+        progress_call("Awaiting DS indexerposition change to B1"),
+        progress_call("DS indexerposition changed to B1"),
+        progress_call("DS.SetIndexPosition completed"),
+        progress_call("ConfigureBand: SetIndexPosition on device DS completed"),
         progress_call("SPFRX.ConfigureBand started"),
         progress_call("Awaiting SPFRX configuredband, operatingmode change to B1, OPERATE"),
         progress_call("Running ConfigureBand on device SPFRX"),
@@ -449,6 +463,10 @@ def test_configureband_5b_with_subband(
     )
     command_thread.start()
 
+    # SetIndexPosition waits (up to INDEXER_POS_TIMEOUT) for the DS indexer to arrive
+    wait_for_progress(task_cb, "Running SetIndexPosition on device DS")
+    ds_cm._update_component_state(indexerposition=IndexerPosition.B5b)
+
     # Build the JSON expected by SPFRX.
     expected_config = json.loads(configure_json)
     dish_config = expected_config["dish"]
@@ -494,7 +512,10 @@ def test_configureband_5b_with_subband(
         progress_call("DS.SetIndexPosition started"),
         progress_call("Awaiting DS indexerposition change to B5b"),
         progress_call("Running SetIndexPosition on device DS"),
-        progress_call("SetIndexPosition on DS timeout is 0"),
+        progress_call("Awaiting DS indexerposition change to B5b"),
+        progress_call("DS indexerposition changed to B5b"),
+        progress_call("DS.SetIndexPosition completed"),
+        progress_call("ConfigureBand: SetIndexPosition on device DS completed"),
         progress_call("SPFRX.ConfigureBand started"),
         progress_call("Awaiting SPFRX configuredband, operatingmode change to B1, OPERATE"),
         progress_call("Running ConfigureBand on device SPFRX"),
@@ -547,7 +568,7 @@ def test_configureband_5b_with_subband_ignore_b5dc(
     """Verify behaviour of ConfigureBand for Band 5b with sub-band when B5DC is ignored.
 
     This test checks that the ConfigureBand command succeeds and correctly fans out
-    commands to SPFRx and DS, but excludes B5DC because the ignoreb5dc flag is set.
+    commands to SPFRx and DS, but excludes B5DC because the b5dcControlMode is set to NO_MONITOR.
 
     :param component_manager: the component manager under test
     :param callbacks: a dictionary of mocks
@@ -567,7 +588,7 @@ def test_configureband_5b_with_subband_ignore_b5dc(
                 }
             ] }
     }"""
-    component_manager._component_state["ignoreb5dc"] = True
+    component_manager._component_state["b5dccontrolmode"] = ControlMode.NO_MONITOR_NO_CONTROL
     spfrx_cm = component_manager.sub_component_managers["SPFRX"]
     ds_cm = component_manager.sub_component_managers["DS"]
     spf_cm = component_manager.sub_component_managers["SPF"]
@@ -580,6 +601,10 @@ def test_configureband_5b_with_subband_ignore_b5dc(
         daemon=True,
     )
     command_thread.start()
+
+    # SetIndexPosition waits (up to INDEXER_POS_TIMEOUT) for the DS indexer to arrive
+    wait_for_progress(task_cb, "Running SetIndexPosition on device DS")
+    ds_cm._update_component_state(indexerposition=IndexerPosition.B5b)
 
     wait_for_progress(task_cb, "Running Wait for operatingMode.CONFIGURE on device SPFRX")
     spfrx_cm._update_component_state(operatingmode=SPFRxOperatingMode.CONFIGURE)
@@ -612,7 +637,10 @@ def test_configureband_5b_with_subband_ignore_b5dc(
         progress_call("DS.SetIndexPosition started"),
         progress_call("Awaiting DS indexerposition change to B5b"),
         progress_call("Running SetIndexPosition on device DS"),
-        progress_call("SetIndexPosition on DS timeout is 0"),
+        progress_call("Awaiting DS indexerposition change to B5b"),
+        progress_call("DS indexerposition changed to B5b"),
+        progress_call("DS.SetIndexPosition completed"),
+        progress_call("ConfigureBand: SetIndexPosition on device DS completed"),
         progress_call("SPFRX.ConfigureBand started"),
         progress_call("Awaiting SPFRX configuredband, operatingmode change to B1, OPERATE"),
         progress_call("Running ConfigureBand on device SPFRX"),
@@ -751,14 +779,20 @@ def test_configureband_without_b5dc_component_manager(
     caplog.set_level(logging.DEBUG, logger=component_manager.logger.name)
     # kill all attribute monitoring threads on the b5dc component
     # manager to avoid thread check errors on session finish check
-    component_manager.set_b5dc_device_ignored(True, sync=False)
+    component_manager.set_b5dc_control_mode(
+        ControlMode.NO_MONITOR_NO_CONTROL,
+        sync=False,
+    )
     # remove the b5dc component manager to simulate it not being present
     component_manager.sub_component_managers.pop("B5DC")
 
     # attempt to set ignored state on b5dc and check log message is emitted
-    component_manager.set_b5dc_device_ignored(False, sync=False)
-    set_b5dc_device_ignored_log_message = "B5DC device is not monitored, cannot set ignored state."
-    assert set_b5dc_device_ignored_log_message in caplog.text
+    component_manager.set_b5dc_control_mode(
+        ControlMode.MONITOR_AND_CONTROL,
+        sync=False,
+    )
+    set_b5dc_control_mode_log_message = "B5DC device is not monitored, cannot set control mode."
+    assert set_b5dc_control_mode_log_message in caplog.text
 
     # attempt to configure band 5b with sub-band and check that the
     # expected log message about skipping B5DC configuration is emitted
@@ -979,6 +1013,11 @@ def test_spfrx_operate_timed_out(
     )
     command_thread.start()
 
+    # SetIndexPosition waits (up to INDEXER_POS_TIMEOUT) for the DS indexer to arrive
+    wait_for_progress(task_cb, "Running SetIndexPosition on device DS")
+    ds_cm = component_manager.sub_component_managers["DS"]
+    ds_cm._update_component_state(indexerposition=IndexerPosition.B2)
+
     # wait for all the updates to be processed by the command thread
     command_thread.join(timeout=30)
     assert not command_thread.is_alive(), "ConfigureBand did not finish in time"
@@ -991,7 +1030,10 @@ def test_spfrx_operate_timed_out(
         progress_call("DS.SetIndexPosition started"),
         progress_call("Awaiting DS indexerposition change to B2"),
         progress_call("Running SetIndexPosition on device DS"),
-        progress_call("SetIndexPosition on DS timeout is 0"),
+        progress_call("Awaiting DS indexerposition change to B2"),
+        progress_call("DS indexerposition changed to B2"),
+        progress_call("DS.SetIndexPosition completed"),
+        progress_call("ConfigureBand: SetIndexPosition on device DS completed"),
         progress_call("SPFRX.ConfigureBand started"),
         progress_call("Awaiting SPFRX configuredband, operatingmode change to B2, OPERATE"),
         progress_call("Running ConfigureBand on device SPFRX"),

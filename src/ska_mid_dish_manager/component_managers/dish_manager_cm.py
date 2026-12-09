@@ -20,6 +20,7 @@ from ska_control_model import (
     ResultCode,
     TaskStatus,
 )
+from ska_control_model.future import ControlMode
 from ska_mid_dish_dcp_lib.device.b5dc_device_mappings import (
     B5dcPllState,
 )
@@ -27,6 +28,7 @@ from ska_tango_base import faults
 from ska_tango_base.executor import TaskAborted, TaskExecutor
 from ska_tango_base.type_hints import ProgressCallbackType
 
+from ska_mid_dish_manager.component_managers.ap_manager_cm import APComponentManager
 from ska_mid_dish_manager.component_managers.b5dc_cm import B5DCComponentManager
 from ska_mid_dish_manager.component_managers.base_component_manager import BaseComponentManager
 from ska_mid_dish_manager.component_managers.component_manager_types import SubComponentManagers
@@ -111,6 +113,7 @@ class DishManagerComponentManager(BaseComponentManager):
         quality_state_callback,
         tango_device_name: str,
         ds_device_fqdn: str,
+        ap_manager_device_fqdn: str,
         spf_device_fqdn: str,
         spfrx_device_fqdn: str,
         b5dc_device_fqdn: str,
@@ -137,6 +140,22 @@ class DishManagerComponentManager(BaseComponentManager):
         default_wind_gust_threshold = kwargs.pop(
             "default_wind_gust_threshold", WIND_GUST_THRESHOLD_MPS
         )
+
+        # Select the correct dish dtructure type or fail if both configured
+        if ds_device_fqdn and ap_manager_device_fqdn:
+            raise tango.DevFailed(
+                "Failed to instantiate dish manager while both the "
+                f"DS Manager FQDN [{ds_device_fqdn}] and the AP Manager "
+                f"FQDN [{ap_manager_device_fqdn}] are configured. Please configure only one of "
+                "the dish structure FQDN properties, disabling the other by setting it to an "
+                "empty string."
+            )
+        elif ap_manager_device_fqdn:
+            self.logger.debug(
+                f"The AP Manager at [{ap_manager_device_fqdn}] is being configured "
+                "as the monitored and controller dish structure instance."
+            )
+            ds_device_fqdn = ap_manager_device_fqdn
 
         default_dish_mode = DishMode.UNKNOWN
         # Check tangodb whether maintenance mode is active
@@ -180,9 +199,9 @@ class DishManagerComponentManager(BaseComponentManager):
             band4pointingmodelparams=[],
             band5apointingmodelparams=[],
             band5bpointingmodelparams=[],
-            ignorespf=False,
-            ignorespfrx=False,
-            ignoreb5dc=False,
+            spfcontrolmode=ControlMode.MONITOR_AND_CONTROL,
+            spfrxcontrolmode=ControlMode.MONITOR_AND_CONTROL,
+            b5dccontrolmode=ControlMode.MONITOR_AND_CONTROL,
             noisediodemode=NoiseDiodeMode.OFF,
             periodicnoisediodepars=[0, 0, 0],
             pseudorandomnoisediodepars=[0, 0, 0],
@@ -190,8 +209,8 @@ class DishManagerComponentManager(BaseComponentManager):
             spectralinversion=False,
             actstaticoffsetvaluexel=0.0,
             actstaticoffsetvalueel=0.0,
-            tracktablecurrentindex=0,
-            tracktableendindex=0,
+            tracktablecurrentindex=None,
+            tracktableendindex=None,
             achievedtargetlock=False,
             dsccmdauth=DscCmdAuthType.NO_AUTHORITY,
             desiredpointingaz=[0.0, 0.0],
@@ -305,7 +324,54 @@ class DishManagerComponentManager(BaseComponentManager):
                 tango_error_callback=self._sub_device_tango_error_occurred,
                 check_component_controlled=self._check_component_controlled,
             ),
-            "DS": DSComponentManager(
+            # Override DS subcomponent manager to use APComponentManager if
+            # the APFqdn property is configured
+            "DS": APComponentManager(
+                ds_device_fqdn,
+                logger,
+                self._state_update_lock,
+                healthstate=HealthState.UNKNOWN,
+                operatingmode=DSOperatingMode.UNKNOWN,
+                pointingstate=PointingState.UNKNOWN,
+                achievedtargetlock=None,
+                dsccmdauth=DscCmdAuthType.NO_AUTHORITY,
+                configuretargetlock=None,
+                indexerposition=IndexerPosition.UNKNOWN,
+                powerstate=DSPowerState.UNKNOWN,
+                desiredpointingaz=[0.0, 0.0],
+                desiredpointingel=[0.0, 0.0],
+                achievedpointing=[0.0, 0.0, 0.0],
+                feedindexermoving=False,
+                band0pointingmodelparams=[],
+                band1pointingmodelparams=[],
+                band2pointingmodelparams=[],
+                band3pointingmodelparams=[],
+                band4pointingmodelparams=[],
+                band5apointingmodelparams=[],
+                band5bpointingmodelparams=[],
+                dscpowerlimitkw=DSC_MIN_POWER_LIMIT_KW,
+                trackinterpolationmode=None,
+                actstaticoffsetvaluexel=None,
+                actstaticoffsetvalueel=None,
+                tracktablecurrentindex=0,
+                tracktableendindex=0,
+                dscctrlstate=DscCtrlState.NO_AUTHORITY,
+                connectionstate=CommunicationStatus.DISABLED,
+                dscerrorstatus="OK",
+                dscwarningstatus="OK",
+                dscsafetystatus="OK",
+                communication_state_callback=partial(
+                    self._sub_device_communication_state_changed, DishDevice.DS
+                ),
+                component_state_callback=partial(
+                    self._sub_device_component_state_changed, DishDevice.DS
+                ),
+                quality_state_callback=self._quality_state_callback,
+                tango_error_callback=self._sub_device_tango_error_occurred,
+                check_component_controlled=self._check_component_controlled,
+            )
+            if ap_manager_device_fqdn
+            else DSComponentManager(
                 ds_device_fqdn,
                 logger,
                 self._state_update_lock,
@@ -532,11 +598,13 @@ class DishManagerComponentManager(BaseComponentManager):
     # Helper methods
     # --------------
     def get_current_tai_offset_from_dsc_with_manual_fallback(self) -> float:
-        """Try and get the TAI offset from the DSManager device.
+        """Try and get the TAI offset from the DSManager or APManager device.
         Or calulate it manually if that fails.
         """
         try:
-            ds_cm: DSComponentManager = cast(DSComponentManager, self.sub_component_managers["DS"])
+            ds_cm: DSComponentManager | APComponentManager = cast(
+                DSComponentManager | APComponentManager, self.sub_component_managers["DS"]
+            )
             task_status, msg = ds_cm.execute_command("GetCurrentTAIOffset", None)
         except (ConnectionError, KeyError):
             self.logger.debug("Calculating TAI offset manually.")
@@ -550,15 +618,41 @@ class DishManagerComponentManager(BaseComponentManager):
     def is_device_ignored(self, device: str):
         """Check whether the given device is ignored."""
         if device == "SPF":
-            return self.component_state["ignorespf"]
+            return self.check_device_control_mode("SPF") == ControlMode.NO_MONITOR_NO_CONTROL
         if device == "SPFRX":
-            return self.component_state["ignorespfrx"]
+            return self.check_device_control_mode("SPFRX") == ControlMode.NO_MONITOR_NO_CONTROL
         if device == "B5DC":
-            return self.component_state["ignoreb5dc"]
+            return self.check_device_control_mode("B5DC") == ControlMode.NO_MONITOR_NO_CONTROL
         return False
 
+    def _validate_subdevice_control_mode(
+        self,
+        device: str,
+        mode: ControlMode,
+    ) -> None:
+        """Validate the control mode for a subdevice."""
+        if not isinstance(mode, ControlMode):
+            raise ValueError(f"Invalid {device} control mode: {mode!r}")
+
+        if mode == ControlMode.MONITOR_NO_CONTROL:
+            raise NotImplementedError(
+                f"{device} control mode MONITOR_NO_CONTROL is not implemented"
+            )
+
+    def check_device_control_mode(
+        self,
+        device: str,
+    ) -> ControlMode:
+        """Return the stored control mode for a subdevice."""
+        control_mode_keys = {
+            "SPF": "spfcontrolmode",
+            "SPFRX": "spfrxcontrolmode",
+            "B5DC": "b5dccontrolmode",
+        }
+        return self.component_state[control_mode_keys[device]]
+
     def get_active_sub_component_managers(self) -> Dict:
-        """Get a list of subservient device component managers which are not being ignored."""
+        """Return subservient device component managers enabled for monitoring and control."""
         active_component_managers = {"DS": self.sub_component_managers["DS"]}
 
         if not self.is_device_ignored("SPF"):
@@ -566,10 +660,9 @@ class DishManagerComponentManager(BaseComponentManager):
 
         if not self.is_device_ignored("SPFRX"):
             active_component_managers["SPFRX"] = self.sub_component_managers["SPFRX"]
-        if "B5DC" in self.sub_component_managers:
-            if not self.is_device_ignored("B5DC"):
-                active_component_managers["B5DC"] = self.sub_component_managers["B5DC"]
 
+        if "B5DC" in self.sub_component_managers and not self.is_device_ignored("B5DC"):
+            active_component_managers["B5DC"] = self.sub_component_managers["B5DC"]
         return active_component_managers
 
     def get_sub_device_communication_states(self) -> Dict[str, CommunicationStatus]:
@@ -592,17 +685,33 @@ class DishManagerComponentManager(BaseComponentManager):
         attr_property = database.get_device_attribute_property(
             self.tango_device_name, attribute_name
         )
+        attr_property_value = attr_property.get(attribute_name, {})
+
+        for valid_key in ("__value", attribute_name):
+            values = attr_property_value.get(valid_key)
+
+            if values:
+                return values[0]
+
+        return None
+
+    @staticmethod
+    def _parse_control_mode_value(value: str) -> ControlMode:
+        """Parse a ControlMode from its enum name or numeric string."""
+        if not isinstance(value, str):
+            raise ValueError(f"Invalid control mode value: {value!r}")
+
+        value = value.strip()
 
         try:
-            attr_property_value = attr_property[attribute_name]
-            # Try "__value", the default and "attribute_name", like ignoreSpf which someone may
-            # have entered themselves
-            for valid_key in ["__value", attribute_name]:
-                if valid_key in attr_property_value:
-                    return attr_property_value[valid_key][0]
-        except (KeyError, IndexError):
-            self.logger.exception("Error reading attribute from DB")
-        return None
+            return ControlMode[value]
+        except KeyError:
+            pass
+
+        try:
+            return ControlMode(int(value))
+        except ValueError as error:
+            raise ValueError(f"Invalid control mode value: {value}") from error
 
     def _is_maintenance_mode_active(self) -> bool:
         """Check if MaintenanceModeActive property is set to True.
@@ -645,38 +754,44 @@ class DishManagerComponentManager(BaseComponentManager):
 
         self.logger.debug("Updating memorized attributes. Trying to read from database.")
         try:
-            # ignoreSpf
-            ignore_spf_value = self._get_device_attribute_property_value("ignoreSpf")
-
-            if ignore_spf_value is not None:
+            # spfControlMode
+            spf_control_mode_value = self._get_device_attribute_property_value("spfControlMode")
+            if spf_control_mode_value is not None:
                 self.logger.debug(
-                    "Updating ignoreSpf value with value from database %s.",
-                    ignore_spf_value,
+                    "Updating spfControlMode value with value from database %s.",
+                    spf_control_mode_value,
                 )
-                ignore_spf = ignore_spf_value.lower() == "true"
-                self.set_spf_device_ignored(ignore_spf, sync=False)
+                self.set_spf_control_mode(
+                    self._parse_control_mode_value(spf_control_mode_value),
+                    sync=False,
+                )
 
-            # ignoreSpfrx
-            ignore_spfrx_value = self._get_device_attribute_property_value("ignoreSpfrx")
-
-            if ignore_spfrx_value is not None:
+            # spfrxControlMode
+            spfrx_control_mode_value = self._get_device_attribute_property_value(
+                "spfrxControlMode"
+            )
+            if spfrx_control_mode_value is not None:
                 self.logger.debug(
-                    "Updating ignoreSpfrx value with value from database %s.",
-                    ignore_spfrx_value,
+                    "Updating spfrxControlMode value with value from database %s.",
+                    spfrx_control_mode_value,
                 )
-                ignore_spfrx = ignore_spfrx_value.lower() == "true"
-                self.set_spfrx_device_ignored(ignore_spfrx, sync=False)
+                self.set_spfrx_control_mode(
+                    self._parse_control_mode_value(spfrx_control_mode_value),
+                    sync=False,
+                )
 
-            # ignoreB5dc
-            ignore_b5dc_value = self._get_device_attribute_property_value("ignoreB5dc")
+            # B5dcControlMode
+            b5dc_control_mode_value = self._get_device_attribute_property_value("b5dcControlMode")
 
-            if ignore_b5dc_value is not None:
+            if b5dc_control_mode_value is not None:
                 self.logger.debug(
-                    "Updating ignoreB5dc value with value from database %s.",
-                    ignore_b5dc_value,
+                    "Updating b5dcControlMode value with value from database %s.",
+                    b5dc_control_mode_value,
                 )
-                ignore_b5dc = ignore_b5dc_value.lower() == "true"
-                self.set_b5dc_device_ignored(ignore_b5dc, sync=False)
+                self.set_b5dc_control_mode(
+                    self._parse_control_mode_value(b5dc_control_mode_value),
+                    sync=False,
+                )
         except tango.DevFailed:
             self.logger.debug(
                 "Could not update memorized attributes. Failed to connect to database."
@@ -1072,12 +1187,12 @@ class DishManagerComponentManager(BaseComponentManager):
                     spf_opmode = (
                         spf_component_state["operatingmode"].name
                         if not self.is_device_ignored("SPF")
-                        else "ignored"
+                        else "ignored"  # "ControlMode is NO_MONITOR_NO_CONTROL"
                     )
                     spfrx_opmode = (
                         spfrx_component_state["operatingmode"].name
                         if not self.is_device_ignored("SPFRX")
-                        else "ignored"
+                        else "ignored"  # "ControlMode is NO_MONITOR_NO_CONTROL"
                     )
                     self.logger.info(
                         (
@@ -1362,7 +1477,7 @@ class DishManagerComponentManager(BaseComponentManager):
         upper_cased_device_name = device_name.upper()
         component_device_names = ["SPF", "SPFRX", "DS", "B5DC"]
         if upper_cased_device_name not in component_device_names:
-            err_msg = "Incorrect input, command only accept SPF, SPFRX, DS, B5DC"
+            err_msg = "Incorrect input, command only accepts SPF, SPFRX, DS, B5DC"
             self.logger.error(err_msg, extra=OPERATOR_TAG)
             raise ValueError(err_msg)
 
@@ -1383,8 +1498,9 @@ class DishManagerComponentManager(BaseComponentManager):
                 extra=OPERATOR_TAG,
             )
             raise ValueError(
-                f"Reconnection denied, device {upper_cased_device_name} is ignored."
-                f"Set ignore{device_name} to True in order to force reconnection"
+                f"Reconnection denied, device {upper_cased_device_name} is in "
+                "NO_MONITOR_NO_CONTROL mode. Set the device control mode to "
+                "MONITOR_AND_CONTROL before resetting the connection."
             )
 
         # Start and stop the communication
@@ -1401,49 +1517,98 @@ class DishManagerComponentManager(BaseComponentManager):
             )
             return ResultCode.FAILED, f"Failed to reconnect {upper_cased_device_name}: {excep}"
 
-    def set_spf_device_ignored(self, ignored: bool, sync: bool = True):
-        """Set the SPF device ignored boolean and update device communication."""
-        if ignored != self.component_state["ignorespf"]:
-            self.logger.debug("Setting ignore SPF device as %s", ignored)
-            self._update_component_state(ignorespf=ignored)
-            if ignored:
-                self.sub_component_managers["SPF"].stop_communicating()
-            else:
-                self.sub_component_managers["SPF"].start_communicating()
-
+    def set_spf_control_mode(
+        self,
+        mode: ControlMode,
+        sync: bool = True,
+    ) -> None:
+        """Set the SPF control mode and update device communication."""
+        if mode == self.component_state["spfcontrolmode"]:
             if sync:
-                self.sync_component_states()
+                self.logger.warning(
+                    "SPF is already in %s. No changes applied.",
+                    mode.name,
+                    extra=OPERATOR_TAG,
+                )
+            return
+        self._validate_subdevice_control_mode("SPF", mode)
 
-    def set_spfrx_device_ignored(self, ignored: bool, sync: bool = True):
-        """Set the SPFRxdevice ignored boolean and update device communication."""
-        if ignored != self.component_state["ignorespfrx"]:
-            self.logger.debug("Setting ignore SPFRx device as %s", ignored)
-            self._update_component_state(ignorespfrx=ignored)
-            if ignored:
-                self.sub_component_managers["SPFRX"].stop_communicating()
-            else:
-                self.sub_component_managers["SPFRX"].start_communicating()
+        self.logger.info(
+            "Setting SPF control mode to %s.",
+            mode.name,
+            extra=OPERATOR_TAG,
+        )
+        self._update_component_state(spfcontrolmode=mode)
 
+        if mode == ControlMode.NO_MONITOR_NO_CONTROL:
+            self.sub_component_managers["SPF"].stop_communicating()
+        else:
+            self.sub_component_managers["SPF"].start_communicating()
+
+        if sync:
+            self.sync_component_states()
+
+    def set_spfrx_control_mode(
+        self,
+        mode: ControlMode,
+        sync: bool = True,
+    ) -> None:
+        """Set the SPFRx control mode and update device communication."""
+        if mode == self.component_state["spfrxcontrolmode"]:
             if sync:
-                self.sync_component_states()
+                self.logger.warning(
+                    "SPFRx is already in %s. No changes applied.",
+                    mode.name,
+                    extra=OPERATOR_TAG,
+                )
+            return
+        self._validate_subdevice_control_mode("SPFRX", mode)
 
-    def set_b5dc_device_ignored(self, ignored: bool, sync: bool = True):
-        """Set the B5DC device ignored boolean and update device communication."""
+        self.logger.info(
+            "Setting SPFRx control mode to %s.",
+            mode.name,
+            extra=OPERATOR_TAG,
+        )
+        self._update_component_state(spfrxcontrolmode=mode)
+
+        if mode == ControlMode.NO_MONITOR_NO_CONTROL:
+            self.sub_component_managers["SPFRX"].stop_communicating()
+        else:
+            self.sub_component_managers["SPFRX"].start_communicating()
+
+        if sync:
+            self.sync_component_states()
+
+    def set_b5dc_control_mode(self, mode: ControlMode, sync: bool = True):
+        """Set the B5DC control mode and update device communication."""
+        self._validate_subdevice_control_mode("B5DC", mode)
+
         if "B5DC" not in self.sub_component_managers:
-            self.logger.debug("B5DC device is not monitored, cannot set ignored state.")
+            self.logger.debug("B5DC device is not monitored, cannot set control mode.")
+            return
+        if mode == self.component_state["b5dccontrolmode"]:
+            if sync:
+                self.logger.warning(
+                    "B5DC is already in %s. No changes applied.",
+                    mode.name,
+                    extra=OPERATOR_TAG,
+                )
             return
 
-        if ignored != self.component_state["ignoreb5dc"]:
-            self.logger.debug("Setting ignore B5DC device as %s", ignored)
-            self._update_component_state(ignoreb5dc=ignored)
+        self.logger.info(
+            "Setting B5DC control mode to %s.",
+            mode.name,
+            extra=OPERATOR_TAG,
+        )
+        self._update_component_state(b5dccontrolmode=mode)
 
-            if ignored:
-                self.sub_component_managers["B5DC"].stop_communicating()
-            else:
-                self.sub_component_managers["B5DC"].start_communicating()
+        if mode == ControlMode.NO_MONITOR_NO_CONTROL:
+            self.sub_component_managers["B5DC"].stop_communicating()
+        else:
+            self.sub_component_managers["B5DC"].start_communicating()
 
-            if sync:
-                self.sync_component_states()
+        if sync:
+            self.sync_component_states()
 
     def sync_component_states(self):
         """Sync monitored attributes on component managers with their respective sub devices.
@@ -1507,8 +1672,8 @@ class DishManagerComponentManager(BaseComponentManager):
                 )
                 self.logger.error(err_msg)
                 raise ValueError(err_msg)
-            ds_com_man: DSComponentManager = cast(
-                DSComponentManager, self.sub_component_managers["DS"]
+            ds_com_man: DSComponentManager | APComponentManager = cast(
+                DSComponentManager | APComponentManager, self.sub_component_managers["DS"]
             )
             ds_com_man.write_attribute_value(attr, values)
         except (tango.DevFailed, RuntimeError, faults.StateModelError):
@@ -1521,7 +1686,9 @@ class DishManagerComponentManager(BaseComponentManager):
         """Load the track table."""
         float_list = [load_mode, sequence_length]
         float_list.extend(table)
-        ds_cm: DSComponentManager = cast(DSComponentManager, self.sub_component_managers["DS"])
+        ds_cm: DSComponentManager | APComponentManager = cast(
+            DSComponentManager | APComponentManager, self.sub_component_managers["DS"]
+        )
         task_status, msg = ds_cm.execute_command("TrackLoadTable", float_list)
         if task_status == TaskStatus.FAILED:
             return ResultCode.FAILED, msg
@@ -1757,7 +1924,9 @@ class DishManagerComponentManager(BaseComponentManager):
     @last_command_failure_decorator
     def set_stow_mode(self) -> Tuple[ResultCode, str]:
         """Transition the dish to STOW mode."""
-        ds_cm: DSComponentManager = cast(DSComponentManager, self.sub_component_managers["DS"])
+        ds_cm: DSComponentManager | APComponentManager = cast(
+            DSComponentManager | APComponentManager, self.sub_component_managers["DS"]
+        )
         task_status, msg = ds_cm.execute_command("Stow", None)
         if task_status == TaskStatus.FAILED:
             return ResultCode.FAILED, msg
@@ -1863,7 +2032,10 @@ class DishManagerComponentManager(BaseComponentManager):
             raise TaskAborted()
 
         if self.is_device_ignored("SPFRX"):
-            message = "UpdateTZData rejected. SPFRx is ignored, cannot upload TZ data."
+            message = (
+                "UpdateTZData rejected. SPFRx is in NO_MONITOR_NO_CONTROL "
+                "mode, cannot upload TZ data."
+            )
             self.logger.error(message)
             return ResultCode.FAILED, message
 
@@ -1958,7 +2130,9 @@ class DishManagerComponentManager(BaseComponentManager):
             "HESE8": {"unit": "arcsec"},
         }
 
-        ds_cm: DSComponentManager = cast(DSComponentManager, self.sub_component_managers["DS"])
+        ds_cm: DSComponentManager | APComponentManager = cast(
+            DSComponentManager | APComponentManager, self.sub_component_managers["DS"]
+        )
         coeff_keys = []
         band_coeffs_values = []
         result_code = ResultCode.REJECTED
@@ -2091,8 +2265,10 @@ class DishManagerComponentManager(BaseComponentManager):
         return result_code, message
 
     def set_track_interpolation_mode(self, interpolation_mode) -> Tuple[ResultCode, str]:
-        """Set the trackInterpolationMode on the DS."""
-        ds_cm: DSComponentManager = cast(DSComponentManager, self.sub_component_managers["DS"])
+        """Set the trackInterpolationMode on the DS or AP Manager."""
+        ds_cm: DSComponentManager | APComponentManager = cast(
+            DSComponentManager | APComponentManager, self.sub_component_managers["DS"]
+        )
         try:
             ds_cm.write_attribute_value("trackInterpolationMode", interpolation_mode)
             self.logger.debug("Successfully updated trackInterpolationMode on DSManager.")
@@ -2171,8 +2347,10 @@ class DishManagerComponentManager(BaseComponentManager):
         return (ResultCode.OK, "Successfully updated pseudoRandomNoiseDiodePars on SPFRx")
 
     def set_dsc_power_limit_kw(self, power_limit: float) -> Tuple[ResultCode, str]:
-        """Set the DSC Power Limit kW on the DS."""
-        ds_cm: DSComponentManager = cast(DSComponentManager, self.sub_component_managers["DS"])
+        """Set the DSC Power Limit kW on the DS or AP Manager."""
+        ds_cm: DSComponentManager | APComponentManager = cast(
+            DSComponentManager | APComponentManager, self.sub_component_managers["DS"]
+        )
         try:
             ds_cm.write_attribute_value("dscPowerLimitKw", power_limit)
             self.logger.debug("Successfully updated dscPowerLimitKw on DS.")

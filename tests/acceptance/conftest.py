@@ -9,9 +9,13 @@ import pytest
 import tango
 from aiokatcp import Client
 from ska_control_model import CommunicationStatus
+from ska_control_model.future import ControlMode
 from ska_ser_logging import configure_logging
 
-from ska_mid_dish_manager.models.constants import DEFAULT_ACTION_TIMEOUT_S
+from ska_mid_dish_manager.models.constants import (
+    AP_MANAGER_TRL_FAMILY_NAME,
+    DEFAULT_ACTION_TIMEOUT_S,
+)
 from ska_mid_dish_manager.models.dish_enums import (
     DishMode,
     DSOperatingMode,
@@ -50,16 +54,22 @@ def wait_for_sub_device_connections(dish_manager_device_fqdn, b5dc_device_fqdn, 
     no value yet.
 
     Checks the <x>ConnectionState attributes on DishManager, skipping sub-devices that are
-    not deployed (B5DC and WMS are not in every deployment) or that DishManager ignores.
+    not deployed (B5DC and WMS are not in every deployment) or whose control mode on
+    DishManager is NO_MONITOR_NO_CONTROL.
     """
     dish_manager_proxy = tango.DeviceProxy(dish_manager_device_fqdn)
 
+    def is_monitored(control_mode_attribute: str) -> bool:
+        """A sub-device in NO_MONITOR_NO_CONTROL is not connected to by DishManager."""
+        control_mode = dish_manager_proxy.read_attribute(control_mode_attribute).value
+        return ControlMode(control_mode) != ControlMode.NO_MONITOR_NO_CONTROL
+
     connection_attributes = ["dsConnectionState", "dscConnectionState"]
-    if not dish_manager_proxy.ignoreSpf:
+    if is_monitored("spfControlMode"):
         connection_attributes.append("spfConnectionState")
-    if not dish_manager_proxy.ignoreSpfrx:
+    if is_monitored("spfrxControlMode"):
         connection_attributes.append("spfrxConnectionState")
-    if not dish_manager_proxy.ignoreB5dc and _is_device_defined(b5dc_device_fqdn):
+    if is_monitored("b5dcControlMode") and _is_device_defined(b5dc_device_fqdn):
         connection_attributes.append("b5dcConnectionState")
     if _is_device_defined(wms_device_fqdn):
         connection_attributes.append("wmsConnectionState")
@@ -358,10 +368,20 @@ def reset_dish_to_standby(
     update_messages = []
 
     try:
+        # Special case to get the APManager out of STARTUP to STANDBY operatingMode
+        if (
+            ds_device_proxy.operatingMode == DSOperatingMode.STARTUP
+            and AP_MANAGER_TRL_FAMILY_NAME in ds_device_proxy.name()
+        ):
+            ds_device_proxy.SetStandbyMode()
+            op_mode_events.wait_for_value(DSOperatingMode.STANDBY, timeout=20)
+            power_state_events.wait_for_value(DSPowerState.LOW_POWER, timeout=20)
+
         if dish_manager_proxy.dishMode == DishMode.MAINTENANCE:
             ds_device_proxy.TakeAuthority()
             # wait 10s for the horn to go off
             dish_mode_events.get_queue_values(timeout=10)
+
             dish_manager_proxy.SetStowMode()
             dish_mode_events.wait_for_value(DishMode.STOW, timeout=120)
             update_messages.append("Got dishmode out of MAINTENANCE into STOW")

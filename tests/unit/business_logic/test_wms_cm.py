@@ -35,6 +35,7 @@ def test_wms_group_activation_and_polling_starts(mock_tango_group):
         "ska-mid/weather-monitoring/2",
         "ska-mid/weather-monitoring/3",
     ]
+
     mock_instance = mock_tango_group.return_value
     mock_device_list = Mock(return_value=test_wms_device_names)
     mock_instance.get_device_list = mock_device_list
@@ -47,33 +48,40 @@ def test_wms_group_activation_and_polling_starts(mock_tango_group):
         wind_gust_average_period=WIND_GUST_PERIOD,
     )
 
+    polling_event = threading.Event()
+
     wms.write_wms_group_attribute_value = Mock()
-    wms._run_wms_group_polling = Mock()
 
-    wms.start_communicating()
+    wms._run_wms_group_polling = Mock(side_effect=lambda *_: polling_event.set())
 
-    tango_group_device_list = wms._wms_device_group.get_device_list()  # ty: ignore[unresolved-attribute]
-    for device_name in test_wms_device_names:
-        assert device_name in tango_group_device_list
+    try:
+        wms.start_communicating()
 
-    # controlMode is written after the first polling period, so wait for the write itself
-    # rather than for a fixed period, which races with it
-    expected_call = call("controlMode", ControlMode.MONITOR_NO_CONTROL)
-    polling_period = wms._wms_polling_period
-    assert polling_period is not None
-    deadline = time.time() + polling_period + 5
-    while (
-        expected_call not in wms.write_wms_group_attribute_value.call_args_list
-        or not wms._run_wms_group_polling.called
-    ) and time.time() < deadline:
-        time.sleep(0.05)
+        tango_group_device_list = wms._wms_device_group.get_device_list()  # ty: ignore[unresolved-attribute]
+        for device_name in test_wms_device_names:
+            assert device_name in tango_group_device_list
 
-    wms.write_wms_group_attribute_value.assert_called_with(
-        "controlMode", ControlMode.MONITOR_NO_CONTROL
-    )
-    wms._run_wms_group_polling.assert_called()
+        # Wait for the background monitoring startup to complete.
+        assert polling_event.wait(timeout=3 * WMS_POLLING_PERIOD), (
+            "WMS monitoring did not start within the expected timeout"
+        )
 
-    wms.stop_communicating()
+        # controlMode is written after the first polling period, so wait for the write itself
+        # rather than for a fixed period, which races with it
+        expected_call = call("controlMode", ControlMode.MONITOR_NO_CONTROL)
+        deadline = time.time() + WMS_POLLING_PERIOD + 5
+        while (
+            expected_call not in wms.write_wms_group_attribute_value.call_args_list
+            and time.time() < deadline
+        ):
+            time.sleep(0.05)
+
+        wms.write_wms_group_attribute_value.assert_any_call(
+            "controlMode", ControlMode.MONITOR_NO_CONTROL
+        )
+        wms._run_wms_group_polling.assert_called()
+    finally:
+        wms.stop_communicating()
 
 
 @mock.patch("ska_mid_dish_manager.component_managers.wms_cm.tango.Group")
