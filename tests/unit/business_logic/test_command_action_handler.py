@@ -11,7 +11,9 @@ from ska_tango_base.executor import TaskAborted
 
 from ska_mid_dish_manager.models.action_handlers import SequentialActionHandler
 from ska_mid_dish_manager.models.command_actions import ActionHandler
-from ska_mid_dish_manager.models.fanned_out_command import FannedOutCommand
+from ska_mid_dish_manager.models.fanned_out_command import (
+    FannedOutCommand,
+)
 from tests.utils import MethodCallsStore
 
 LOGGER = logging.getLogger(__name__)

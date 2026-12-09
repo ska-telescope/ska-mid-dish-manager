@@ -442,9 +442,14 @@ class SequentialActionHandler(ActionHandler):
                 cmd.report_progress(self.progress_callback)
 
             if cmd.failed:
-                message = (
-                    f"Action '{self.action_name}' failed. "
-                    f"{cmd.command_name} on device {cmd.device} failed."
+                self._trigger_command_failure(
+                    task_callback,
+                    task_abort_event,
+                    cmd,
+                    (
+                        f"Action '{self.action_name}' failed. "
+                        f"{cmd.command_name} on device {cmd.device} failed."
+                    ),
                 )
                 self._trigger_failure(task_abort_event, message)
                 return self._failed_command_result(cmd, message)

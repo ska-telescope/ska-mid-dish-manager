@@ -59,6 +59,7 @@ def test_configureband_handler(
     spfrx_cm._update_component_state(operatingmode=SPFRxOperatingMode.CONFIGURE)
     wait_for_progress(task_cb, "SPFRX operatingmode changed to CONFIGURE")
     component_state_cb.wait_for_value("dishmode", DishMode.CONFIG)
+    progress_cb.wait_for_args((msgs[8],))
 
     ds_cm._update_component_state(indexerposition=IndexerPosition.B2)
     spfrx_cm._update_component_state(configuredband=Band.B2)
