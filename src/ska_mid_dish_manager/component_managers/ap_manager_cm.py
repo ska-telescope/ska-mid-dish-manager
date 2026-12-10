@@ -152,22 +152,11 @@ class APComponentManager(TangoDeviceComponentManager):
         ):
             return
 
-        # Written on the proxy directly rather than with write_attribute_value: the AP
-        # Manager must monitor the AP server whatever DishManager's own controlMode is, and
-        # write_attribute_value refuses writes unless DishManager is in MONITOR_AND_CONTROL.
-        apm_device_proxy = self._device_proxy_factory.get_cached_proxy(self._tango_device_fqdn)
-        if apm_device_proxy is None:
-            self.logger.warning(
-                "Cannot set AP Manager controlMode to MONITOR_AND_CONTROL, the device proxy "
-                "is not available."
-            )
-            return
         try:
-            with tango.EnsureOmniThread():
-                apm_device_proxy.write_attribute(
-                    "controlMode",
-                    ControlMode.MONITOR_AND_CONTROL,
-                )
+            self.write_attribute_value(
+                "controlMode",
+                ControlMode.MONITOR_AND_CONTROL,
+            )
         except Exception:
             self.logger.exception("Failed to set AP Manager controlMode to MONITOR_AND_CONTROL")
 
