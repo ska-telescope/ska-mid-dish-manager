@@ -4,9 +4,10 @@ import json
 import time
 
 import pytest
+import tango
 
 from ska_mid_dish_manager.models.constants import DEFAULT_ACTION_TIMEOUT_S
-from ska_mid_dish_manager.models.dish_enums import DishMode
+from ska_mid_dish_manager.models.dish_enums import DishMode, SPFOperatingMode
 from tests.utils import remove_subscriptions, setup_subscriptions
 
 
@@ -16,13 +17,14 @@ def test_action_timeout(
     event_store_class,
     dish_manager_proxy,
     ds_device_proxy,
-    toggle_skip_attributes,
+    spf_device_proxy,
     restore_action_timeout,
 ):
     """Test commanded action timeout."""
     dish_mode_event_store = event_store_class()
     result_event_store = event_store_class()
     cmds_in_queue_store = event_store_class()
+    spf_operating_mode_store = event_store_class()
 
     attr_cb_mapping = {
         "dishMode": dish_mode_event_store,
@@ -31,8 +33,19 @@ def test_action_timeout(
     }
     subscriptions = setup_subscriptions(dish_manager_proxy, attr_cb_mapping)
 
+    # Precondition: SPF must NOT be in OPERATE, otherwise SetOperateMode skips the SPF fan-out
+    # and the action can't time out. STANDBY_FP from the reset fixture leaves SPF in OPERATE.
+    sub_id = spf_device_proxy.subscribe_event(
+        "operatingMode", tango.EventType.CHANGE_EVENT, spf_operating_mode_store
+    )
+    spf_operating_mode_store.clear_queue()
+    spf_device_proxy.SetStandbyLPMode()
+    spf_operating_mode_store.wait_for_value(SPFOperatingMode.STANDBY_LP, timeout=10)
+    spf_device_proxy.unsubscribe_event(sub_id)
+
     try:
         dish_manager_proxy.actionTimeoutSeconds = 5
+        spf_device_proxy.skipAttributeUpdates = True
 
         # Attempt to configure which will take SPF to Operate mode, this won't happen as
         # skipAttributeUpdates was set to True
@@ -88,5 +101,6 @@ def test_action_timeout(
             pass
         raise
     finally:
+        spf_device_proxy.skipAttributeUpdates = False
         remove_subscriptions(subscriptions)
         dish_manager_proxy.actionTimeoutSeconds = DEFAULT_ACTION_TIMEOUT_S
