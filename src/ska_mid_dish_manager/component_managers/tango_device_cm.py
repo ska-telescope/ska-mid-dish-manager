@@ -8,10 +8,11 @@ from typing import Any, Callable, Optional, Tuple
 import numpy as np
 import tango
 from ska_control_model import CommunicationStatus, TaskStatus
+from ska_control_model.future import ControlMode
 from ska_tango_base import faults
-from ska_tango_base.base import BaseComponentManager
 from tango import DeviceAttribute
 
+from ska_mid_dish_manager.component_managers.base_component_manager import BaseComponentManager
 from ska_mid_dish_manager.component_managers.device_monitor import TangoDeviceMonitor
 from ska_mid_dish_manager.component_managers.device_proxy_factory import DeviceProxyManager
 from ska_mid_dish_manager.models.constants import LOGGED_ARG_MAX_LENGTH, OPERATOR_TAG
@@ -44,6 +45,9 @@ class TangoDeviceComponentManager(BaseComponentManager):
         )
         self._active_attr_event_subscriptions: set[str] = set()
         self.logger = logger
+        # control mode DishManager applies to this sub-device (spf/spfrx/b5dcControlMode);
+        # kept in sync by the DishManager component manager's set_<x>_control_mode methods
+        self.configured_control_mode = ControlMode.MONITOR_AND_CONTROL
         self._check_component_controlled = check_component_controlled
         self._dp_factory_signal: Event = Event()
         self._event_consumer_thread: Optional[Thread] = None
@@ -366,22 +370,50 @@ class TangoDeviceComponentManager(BaseComponentManager):
         reply = reply or f"{command_name} successfully executed"
         return TaskStatus.IN_PROGRESS, reply
 
+    def _is_dish_manager_controlled(self) -> bool:
+        """Return whether DishManager's own controlMode allows control."""
+        if self._check_component_controlled:
+            try:
+                self._check_component_controlled()
+            except faults.StateModelError:
+                return False
+        return True
+
+    def _is_sub_device_controlled(self) -> bool:
+        """Return whether DishManager is configured to control this sub-device."""
+        return self.configured_control_mode == ControlMode.MONITOR_AND_CONTROL
+
+    def control_allowed(self) -> None:
+        """Check that DishManager may control this sub-device.
+
+        Both DishManager's controlMode and the control mode configured for this
+        sub-device (spfControlMode, spfrxControlMode or b5dcControlMode) must be
+        MONITOR_AND_CONTROL.
+
+        :raises faults.StateModelError: If either control mode does not allow control.
+        """
+        if not self._is_dish_manager_controlled():
+            raise faults.StateModelError("DishManager control is disabled")
+
+        if not self._is_sub_device_controlled():
+            raise faults.StateModelError(
+                f"DishManager is configured to not allow control on {self._tango_device_fqdn}: "
+                f"sub-component control mode is {self.configured_control_mode.name}"
+            )
+
     def execute_command(
         self, command_name: str, command_arg: Any, truncate_arg_in_logs: bool = False
     ) -> Tuple[TaskStatus, Any]:
         """Check the connection and execute the command on the Tango device.
 
+        The command is not sent, and FAILED is returned, if ``control_allowed()`` fails.
         Set `truncate_arg_in_logs` for commands whose argument is too large to log in full.
         """
         try:
-            if self._check_component_controlled:
-                self._check_component_controlled()
-        except faults.StateModelError:
-            self.logger.error(
-                "Component is not in a controlled state on device [%s]",
-                self._tango_device_fqdn,
-            )
-            return TaskStatus.FAILED, "Component not in controlled state"
+            self.control_allowed()
+        except faults.StateModelError as err:
+            self.logger.error(str(err))
+            return TaskStatus.FAILED, str(err)
 
         arg_preview = command_arg
         if truncate_arg_in_logs:
@@ -459,19 +491,15 @@ class TangoDeviceComponentManager(BaseComponentManager):
         """Check the connection and write an attribute.
 
         Raises:
-            faults.StateModelError: If the component is not in a controlled state.
+            faults.StateModelError: If ``control_allowed()`` fails
             tango.DevFailed: If there is an error writing the attribute.
-            RuntimeError: If there is a runtime error during the write operation.
+            RuntimeError: If there is a connection interruption creating a device proxy.
 
         """
         try:
-            if self._check_component_controlled:
-                self._check_component_controlled()
-        except faults.StateModelError:
-            self.logger.error(
-                "Component is not in a controlled state on device [%s]",
-                self._tango_device_fqdn,
-            )
+            self.control_allowed()
+        except faults.StateModelError as err:
+            self.logger.error(str(err))
             raise
 
         self.logger.debug(

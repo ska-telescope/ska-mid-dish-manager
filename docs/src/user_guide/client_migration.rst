@@ -33,6 +33,26 @@ Monitoring and control are now switched on and off with the ``controlMode`` attr
 
 ``adminMode`` is still there, but only records whether the device is used for science or engineering. Writing ``OFFLINE`` or ``ONLINE`` no longer stops or starts monitoring. A command rejected because of ``controlMode`` raises ``DevFailed`` with ``Control is disabled: controlMode is ...`` (or ``Monitoring is disabled`` for ``SyncComponentStates``), and is recorded on ``lastCommandFailure``. Attribute writes follow the same rule: writing any DishManager attribute needs ``MONITOR_AND_CONTROL``, except ``spfControlMode``, ``spfrxControlMode`` and ``b5dcControlMode``, which only need monitoring. A rejected write raises ``DevFailed`` with the same message. Reading attributes is not affected. ``Abort`` and ``AbortScan`` are always accepted so that queued work can be cancelled. Without ``MONITOR_AND_CONTROL``, ``AbortScan`` only cancels the long running commands and does not run the abort sequence.
 
+Sub-device control modes
+------------------------
+
+``spfControlMode``, ``spfrxControlMode`` and ``b5dcControlMode`` set how DishManager handles each of those sub-devices. They are separate from DishManager's own ``controlMode``, and DishManager only commands a sub-device, or writes its attributes, when **both** are ``MONITOR_AND_CONTROL``.
+
+.. list-table::
+   :header-rows: 1
+   :widths: 30 70
+
+   * - Sub-device control mode
+     - Behaviour
+   * - ``NO_MONITOR_NO_CONTROL`` (0)
+     - DishManager disconnects from the sub-device, leaves it out of state aggregation and sends it no commands or attribute writes.
+   * - ``MONITOR_NO_CONTROL`` (1)
+     - Writing it raises ``DevFailed`` and the control mode is left unchanged.
+   * - ``MONITOR_AND_CONTROL`` (2)
+     - Full monitoring and control (default).
+
+A request that would control a sub-device that DishManager may not control, for example ``SetKValue`` while ``spfrxControlMode`` is ``NO_MONITOR_NO_CONTROL``, fails instead of being sent to the device. The reason, ``DishManager control is disabled`` or ``DishManager is configured to not allow control on <device>: control mode is <mode>``, is reported in the command result or the ``DevFailed`` raised by the attribute write. Mode commands that fan out to several sub-devices skip the ones set to ``NO_MONITOR_NO_CONTROL``, as before.
+
 2. Abort and AbortScan
 ======================
 

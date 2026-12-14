@@ -1539,6 +1539,7 @@ class DishManagerComponentManager(BaseComponentManager):
             extra=OPERATOR_TAG,
         )
         self._update_component_state(spfcontrolmode=mode)
+        self.sub_component_managers["SPF"].configured_control_mode = mode
 
         if mode == ControlMode.NO_MONITOR_NO_CONTROL:
             self.sub_component_managers["SPF"].stop_communicating()
@@ -1570,6 +1571,7 @@ class DishManagerComponentManager(BaseComponentManager):
             extra=OPERATOR_TAG,
         )
         self._update_component_state(spfrxcontrolmode=mode)
+        self.sub_component_managers["SPFRX"].configured_control_mode = mode
 
         if mode == ControlMode.NO_MONITOR_NO_CONTROL:
             self.sub_component_managers["SPFRX"].stop_communicating()
@@ -1601,6 +1603,7 @@ class DishManagerComponentManager(BaseComponentManager):
             extra=OPERATOR_TAG,
         )
         self._update_component_state(b5dccontrolmode=mode)
+        self.sub_component_managers["B5DC"].configured_control_mode = mode
 
         if mode == ControlMode.NO_MONITOR_NO_CONTROL:
             self.sub_component_managers["B5DC"].stop_communicating()
