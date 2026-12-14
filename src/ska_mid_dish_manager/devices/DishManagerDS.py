@@ -505,6 +505,9 @@ class DishManager(
 
         :return: True if the command is allowed.
         """
+        if command_name == "SetStowMode":
+            return True
+
         try:
             self._check_control_mode(requires_control)
             return True

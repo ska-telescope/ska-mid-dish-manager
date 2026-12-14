@@ -10,7 +10,8 @@ from typing import Any, Callable, List, Optional
 import tango
 from ska_control_model import CommunicationStatus
 from ska_control_model.future import ControlMode
-from ska_tango_base.base import BaseComponentManager
+
+from ska_mid_dish_manager.component_managers.base_component_manager import BaseComponentManager
 
 GROUP_REQUEST_TIMEOUT_MS = 3000
 

@@ -1539,12 +1539,14 @@ class DishManagerComponentManager(BaseComponentManager):
             extra=OPERATOR_TAG,
         )
         self._update_component_state(spfcontrolmode=mode)
-        self.sub_component_managers["SPF"].configured_control_mode = mode
+        # narrow the SubComponentManagers union, WMS has no configured_control_mode
+        spf_cm: SPFComponentManager = cast(SPFComponentManager, self.sub_component_managers["SPF"])
+        spf_cm.configured_control_mode = mode
 
         if mode == ControlMode.NO_MONITOR_NO_CONTROL:
-            self.sub_component_managers["SPF"].stop_communicating()
+            spf_cm.stop_communicating()
         else:
-            self.sub_component_managers["SPF"].start_communicating()
+            spf_cm.start_communicating()
 
         if sync:
             self.sync_component_states()
@@ -1571,12 +1573,16 @@ class DishManagerComponentManager(BaseComponentManager):
             extra=OPERATOR_TAG,
         )
         self._update_component_state(spfrxcontrolmode=mode)
-        self.sub_component_managers["SPFRX"].configured_control_mode = mode
+        # narrow the SubComponentManagers union, WMS has no configured_control_mode
+        spfrx_cm: SPFRxComponentManager = cast(
+            SPFRxComponentManager, self.sub_component_managers["SPFRX"]
+        )
+        spfrx_cm.configured_control_mode = mode
 
         if mode == ControlMode.NO_MONITOR_NO_CONTROL:
-            self.sub_component_managers["SPFRX"].stop_communicating()
+            spfrx_cm.stop_communicating()
         else:
-            self.sub_component_managers["SPFRX"].start_communicating()
+            spfrx_cm.start_communicating()
 
         if sync:
             self.sync_component_states()
@@ -1603,12 +1609,16 @@ class DishManagerComponentManager(BaseComponentManager):
             extra=OPERATOR_TAG,
         )
         self._update_component_state(b5dccontrolmode=mode)
-        self.sub_component_managers["B5DC"].configured_control_mode = mode
+        # narrow the SubComponentManagers union, WMS has no configured_control_mode
+        b5dc_cm: B5DCComponentManager = cast(
+            B5DCComponentManager, self.sub_component_managers["B5DC"]
+        )
+        b5dc_cm.configured_control_mode = mode
 
         if mode == ControlMode.NO_MONITOR_NO_CONTROL:
-            self.sub_component_managers["B5DC"].stop_communicating()
+            b5dc_cm.stop_communicating()
         else:
-            self.sub_component_managers["B5DC"].start_communicating()
+            b5dc_cm.start_communicating()
 
         if sync:
             self.sync_component_states()

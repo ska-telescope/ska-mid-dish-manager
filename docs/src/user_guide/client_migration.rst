@@ -51,7 +51,7 @@ Sub-device control modes
    * - ``MONITOR_AND_CONTROL`` (2)
      - Full monitoring and control (default).
 
-A request that would control a sub-device that DishManager may not control, for example ``SetKValue`` while ``spfrxControlMode`` is ``NO_MONITOR_NO_CONTROL``, fails instead of being sent to the device. The reason, ``DishManager control is disabled`` or ``DishManager is configured to not allow control on <device>: control mode is <mode>``, is reported in the command result or the ``DevFailed`` raised by the attribute write. Mode commands that fan out to several sub-devices skip the ones set to ``NO_MONITOR_NO_CONTROL``, as before.
+A request that would control a sub-device that DishManager may not control, for example ``SetKValue`` while ``spfrxControlMode`` is ``NO_MONITOR_NO_CONTROL``, fails instead of being sent to the device. The reason, ``DishManager control is disabled`` or ``DishManager is configured to not allow control on <device>: sub-component control mode is <mode>``, is reported in the command result or the ``DevFailed`` raised by the attribute write. Mode commands that fan out to several sub-devices skip the ones set to ``NO_MONITOR_NO_CONTROL``, as before.
 
 2. Abort and AbortScan
 ======================
@@ -98,7 +98,7 @@ Two points about waiting for a command:
 5. SetStowMode
 ==============
 
-``SetStowMode`` is a fast command. It sends Stow to the dish structure, cancels all queued and running long running commands, and returns ``[ResultCode.STARTED]`` with the message ``Stow called on Dish Structure, monitor achievedPointing and dishmode``. Follow ``dishMode`` to see when the dish reaches ``STOW``. Its message is not published in ``lrcExecuting``. ``SetStowMode`` is accepted in any dish mode and while ``AbortScan`` is running. Called in ``MAINTENANCE``, it also takes the dish out of maintenance mode.
+``SetStowMode`` is a fast command and requires no control to execute. It sends Stow to the dish structure, cancels all queued and running long running commands, and returns ``[ResultCode.STARTED]`` with the message ``Stow called on Dish Structure, monitor achievedPointing and dishmode``. Follow ``dishMode`` to see when the dish reaches ``STOW``. Its message is not published in ``lrcExecuting``. ``SetStowMode`` is accepted in any dish mode and while ``AbortScan`` is running. Called in ``MAINTENANCE``, it also takes the dish out of maintenance mode.
 
 6. healthState and healthInfo
 =============================
