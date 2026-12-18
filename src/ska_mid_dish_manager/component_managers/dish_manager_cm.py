@@ -1125,6 +1125,34 @@ class DishManagerComponentManager(BaseComponentManager):
         # Recompute the dish manager healthState following an update to the communication state
         self._update_dish_health_state_and_info()
 
+    def _update_component_state(self, **kwargs) -> None:
+        """Update dish manager component state and push changes outside the lock.
+
+        The callback ends in push_change_event, which needs the Tango device monitor.
+        A command thread already holds that monitor and may be waiting on this lock
+        so pushing under the lock stalls both threads until the monitor timeout and
+        drops the event.
+
+        Only this lock is released before pushing. Sub-device updates still reach
+        here while holding the shared _state_update_lock, so aggregation in
+        _sub_device_component_state_changed stays serialised.
+
+        :param kwargs: key/values for state
+        """
+        changed_keys = []
+        with self._component_state_lock:
+            for key, value in kwargs.items():
+                if self._component_state[key] != value:
+                    self._component_state[key] = value
+                    changed_keys.append(key)
+
+        # Read the value at push time, so when two threads race on the same key
+        # the last push carries the newest value rather than a stale one
+        if changed_keys:
+            self._push_component_state_update(
+                **{key: self._component_state[key] for key in changed_keys}
+            )
+
     # pylint: disable=unused-argument, too-many-branches, too-many-locals, too-many-statements
     def _sub_device_component_state_changed(self, device: DishDevice, *args, **kwargs):
         """Callback triggered by the component manager of the
