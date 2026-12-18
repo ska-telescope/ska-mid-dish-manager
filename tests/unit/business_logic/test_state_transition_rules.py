@@ -1,7 +1,7 @@
 """Unit tests verifying model against dishMode transitions."""
 
 import pytest
-from ska_control_model.future import AdminMode
+from ska_control_model import AdminMode  # ty: ignore[deprecated]
 
 from ska_mid_dish_manager.models.dish_enums import (
     Band,
@@ -214,7 +214,7 @@ def test_compute_dish_mode(
                 feedindexermoving=False,
             ),
             None,
-            dict(operatingmode=SPFRxOperatingMode.UNKNOWN, adminmode=AdminMode.ONLINE),  # ty: ignore[deprecated]
+            dict(operatingmode=SPFRxOperatingMode.UNKNOWN, adminmode=AdminMode.ONLINE),
             DishMode.STOW,
         ),
         (

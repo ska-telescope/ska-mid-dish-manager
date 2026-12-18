@@ -160,3 +160,74 @@ def test_setting_existing_b5dc_control_mode(
     mock_sync.assert_not_called()
 
     assert component_manager.check_device_control_mode("B5DC") == mode
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize(
+    "device, setter_name",
+    [
+        ("SPF", "set_spf_control_mode"),
+        ("SPFRX", "set_spfrx_control_mode"),
+        ("B5DC", "set_b5dc_control_mode"),
+    ],
+)
+def test_control_mode_is_passed_to_sub_device_component_manager(
+    component_manager: DishManagerComponentManager,
+    device: str,
+    setter_name: str,
+):
+    """The sub-device component manager uses the control mode set on DishManager."""
+    subdevice_cm = component_manager.sub_component_managers[device]
+    setter = getattr(component_manager, setter_name)
+    assert subdevice_cm.configured_control_mode == ControlMode.MONITOR_AND_CONTROL
+
+    with (
+        patch.object(subdevice_cm, "stop_communicating"),
+        patch.object(subdevice_cm, "start_communicating"),
+    ):
+        setter(ControlMode.NO_MONITOR_NO_CONTROL, sync=False)
+        assert subdevice_cm.configured_control_mode == ControlMode.NO_MONITOR_NO_CONTROL
+
+        setter(ControlMode.MONITOR_AND_CONTROL, sync=False)
+        assert subdevice_cm.configured_control_mode == ControlMode.MONITOR_AND_CONTROL
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize(
+    "device, setter_name",
+    [
+        ("SPF", "set_spf_control_mode"),
+        ("SPFRX", "set_spfrx_control_mode"),
+        ("B5DC", "set_b5dc_control_mode"),
+    ],
+)
+def test_rejected_control_mode_is_not_passed_to_sub_device_component_manager(
+    component_manager: DishManagerComponentManager,
+    device: str,
+    setter_name: str,
+):
+    """An unsupported control mode leaves the sub-device control mode unchanged."""
+    subdevice_cm = component_manager.sub_component_managers[device]
+    setter = getattr(component_manager, setter_name)
+
+    with pytest.raises(NotImplementedError):
+        setter(ControlMode.MONITOR_NO_CONTROL, sync=False)
+
+    assert subdevice_cm.configured_control_mode == ControlMode.MONITOR_AND_CONTROL
+
+
+@pytest.mark.unit
+def test_ds_component_manager_always_controlled(
+    component_manager: DishManagerComponentManager,
+):
+    """DS has no control mode attribute on DishManager, so it stays MONITOR_AND_CONTROL."""
+    ds_cm = component_manager.sub_component_managers["DS"]
+
+    with (
+        patch.object(component_manager.sub_component_managers["SPF"], "stop_communicating"),
+        patch.object(component_manager.sub_component_managers["SPFRX"], "stop_communicating"),
+    ):
+        component_manager.set_spf_control_mode(ControlMode.NO_MONITOR_NO_CONTROL, sync=False)
+        component_manager.set_spfrx_control_mode(ControlMode.NO_MONITOR_NO_CONTROL, sync=False)
+
+    assert ds_cm.configured_control_mode == ControlMode.MONITOR_AND_CONTROL

@@ -7,10 +7,11 @@ import time
 from collections import deque
 from functools import partial
 from unittest import mock
-from unittest.mock import MagicMock, Mock
+from unittest.mock import MagicMock, Mock, call
 
 import pytest
-from ska_control_model import CommunicationStatus  # ty: ignore[deprecated]
+from ska_control_model import CommunicationStatus
+from ska_control_model.future import ControlMode
 
 from ska_mid_dish_manager.component_managers.wms_cm import WMSComponentManager
 
@@ -56,8 +57,7 @@ def test_wms_group_activation_and_polling_starts(mock_tango_group):
     try:
         wms.start_communicating()
 
-        tango_group_device_list = wms._wms_device_group.get_device_list()
-
+        tango_group_device_list = wms._wms_device_group.get_device_list()  # ty: ignore[unresolved-attribute]
         for device_name in test_wms_device_names:
             assert device_name in tango_group_device_list
 
@@ -66,10 +66,20 @@ def test_wms_group_activation_and_polling_starts(mock_tango_group):
             "WMS monitoring did not start within the expected timeout"
         )
 
-        wms.write_wms_group_attribute_value.assert_any_call("controlMode", 1)
+        # controlMode is written after the first polling period, so wait for the write itself
+        # rather than for a fixed period, which races with it
+        expected_call = call("controlMode", ControlMode.MONITOR_NO_CONTROL)
+        deadline = time.time() + WMS_POLLING_PERIOD + 5
+        while (
+            expected_call not in wms.write_wms_group_attribute_value.call_args_list
+            and time.time() < deadline
+        ):
+            time.sleep(0.05)
 
-        wms._run_wms_group_polling.assert_called_once()
-
+        wms.write_wms_group_attribute_value.assert_any_call(
+            "controlMode", ControlMode.MONITOR_NO_CONTROL
+        )
+        wms._run_wms_group_polling.assert_called()
     finally:
         wms.stop_communicating()
 
@@ -127,7 +137,9 @@ def test_wms_cm_wind_gust_and_mean_wind_speed_updates(mock_tango_group):
     wms.stop_communicating()
     wait_event.wait(timeout=COMM_STATE_UPDATE_WAIT)
     assert wms.communication_state == CommunicationStatus.DISABLED
-    wms.write_wms_group_attribute_value.assert_called_with("controlMode", 0)
+    wms.write_wms_group_attribute_value.assert_called_with(
+        "controlMode", ControlMode.NO_MONITOR_NO_CONTROL
+    )
     assert wms.read_wms_group_attribute_value.call_count == 11
     assert component_state["windgust"] == 20
     assert component_state["meanwindspeed"] == 15

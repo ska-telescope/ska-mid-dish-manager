@@ -6,9 +6,6 @@ from ska_mid_dish_manager.models.dish_enums import Band, DishMode
 from tests.utils import remove_subscriptions, setup_subscriptions
 
 
-@pytest.mark.xfail(
-    reason="operate mode event is intermittently not being emitted, needs investigation"
-)
 @pytest.mark.acceptance
 def test_set_operate(
     monitor_tango_servers,
@@ -18,11 +15,11 @@ def test_set_operate(
     """Test transition to OPERATE."""
     main_event_store = event_store_class()
     band_event_store = event_store_class()
-    status_event_store = event_store_class()
+    progress_event_store = event_store_class()
     attr_cb_mapping = {
         "dishMode": main_event_store,
         "configuredBand": band_event_store,
-        "Status": status_event_store,
+        "lrcExecuting": progress_event_store,
     }
     subscriptions = setup_subscriptions(dish_manager_proxy, attr_cb_mapping)
 
@@ -32,15 +29,20 @@ def test_set_operate(
     # Await auto transition to OPERATE following band config
     main_event_store.wait_for_value(DishMode.OPERATE, timeout=30)
 
+    # ConfigureBand runs its steps in sequence, then triggers SetOperateMode. The final
+    # message ends with a full stop, so it doesn't match "SPF.SetOperateMode completed".
     expected_progress_updates = [
-        "Fanned out commands: DS.SetIndexPosition, SPFRX.ConfigureBand1",
+        "ConfigureBand1 started",
+        "Running ConfigureBand1 on device SPFRX",
         "ConfigureBand1 complete. Triggering on success action.",
-        "Fanned out commands: SPF.SetOperateMode, DS.SetPointMode",
+        "SetOperateMode started",
         "Awaiting dishmode change to OPERATE",
-        "SetOperateMode completed",
+        "SetOperateMode completed.",
     ]
 
-    events = status_event_store.wait_for_progress_update(expected_progress_updates[-1], timeout=6)
+    events = progress_event_store.wait_for_progress_update(
+        expected_progress_updates[-1], timeout=6
+    )
 
     events_string = "".join([str(event.attr_value.value) for event in events])
 
@@ -59,12 +61,10 @@ def test_set_operate_from_standbyfp(
     """Test explicit transition to OPERATE from STANDBY_FP."""
     main_event_store = event_store_class()
     band_event_store = event_store_class()
-    status_event_store = event_store_class()
     result_event_store = event_store_class()
     attr_cb_mapping = {
         "dishMode": main_event_store,
         "configuredBand": band_event_store,
-        "Status": status_event_store,
         "lrcFinished": result_event_store,
     }
     subscriptions = setup_subscriptions(dish_manager_proxy, attr_cb_mapping)

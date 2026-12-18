@@ -1,94 +1,102 @@
 """Tests dish manager component manager slew command handler."""
 
-from unittest.mock import MagicMock
+import threading
+from unittest.mock import MagicMock, call
 
 import pytest
 from ska_control_model import ResultCode, TaskStatus
 
 from ska_mid_dish_manager.component_managers.dish_manager_cm import DishManagerComponentManager
-from ska_mid_dish_manager.models.dish_enums import DishMode, PointingState
+from ska_mid_dish_manager.models.dish_enums import PointingState
+from tests.utils import progress_call
 
 
 @pytest.mark.unit
 def test_slew_handler(
     component_manager: DishManagerComponentManager,
     callbacks: dict[str, MagicMock],
+    task_abort_event: threading.Event,
 ) -> None:
     """Verify behaviour of Slew command handler.
 
     :param component_manager: the component manager under test
-    :param callbacks: a dictionary of mocks, passed as callbacks to
-        the command tracker under test
+    :param callbacks: a dictionary of mocks
+    :param task_abort_event: threading event to signal task abortion
     """
-    # slew has a pre-condition: dishMode to be in operate and pointing state is ready
     component_state_cb = callbacks["comp_state_cb"]
-    component_manager._update_component_state(dishmode=DishMode.OPERATE)
-    component_state_cb.wait_for_value("dishmode", DishMode.OPERATE)
-    component_manager._update_component_state(pointingstate=PointingState.READY)
-    component_state_cb.wait_for_value("pointingstate", PointingState.READY)
+    task_cb = callbacks["task_cb"]
+    ds_cm = component_manager.sub_component_managers["DS"]
 
-    component_manager.slew([20.0, 30.0], callbacks["task_cb"])
-    # wait a bit for the lrc updates to come through
-    component_state_cb = callbacks["comp_state_cb"]
-    component_state_cb.get_queue_values(timeout=1)
-
-    expected_call_kwargs = (
-        {"status": TaskStatus.QUEUED},
-        {"status": TaskStatus.IN_PROGRESS},
-        {
-            "status": TaskStatus.COMPLETED,
-            "result": (
-                ResultCode.OK,
-                "The DS has been commanded to Slew to [20.0, 30.0]. Monitor the pointing"
-                " attributes for the completion status of the task.",
-            ),
-        },
+    command_thread = threading.Thread(
+        target=component_manager.slew,
+        args=([20.0, 30.0],),
+        kwargs={"task_callback": task_cb, "task_abort_event": task_abort_event},
+        daemon=True,
     )
-
-    # check that the initial lrc updates come through
-    actual_call_kwargs = callbacks["task_cb"].call_args_list
-    for count, mock_call in enumerate(actual_call_kwargs):
-        _, kwargs = mock_call
-        assert kwargs == expected_call_kwargs[count]
-
-    progress_cb = callbacks["progress_cb"]
-    expected_progress_updates = [
-        "Fanned out commands: DS.Slew",
-        "DS.Slew completed",
-        "The DS has been commanded to Slew to [20.0, 30.0]. "
-        "Monitor the pointing attributes for the completion status of the task.",
-    ]
-    progress_updates = progress_cb.get_args_queue()
-    for msg in expected_progress_updates:
-        assert (msg,) in progress_updates
+    command_thread.start()
 
     # check that the component state reports the requested command
-    component_manager._update_component_state(pointingstate=PointingState.SLEW)
-    component_manager.sub_component_managers["DS"]._update_component_state(
-        pointingstate=PointingState.SLEW
-    )
+    # component_manager._update_component_state(pointingstate=PointingState.SLEW)
+    ds_cm._update_component_state(pointingstate=PointingState.SLEW)
     component_state_cb.wait_for_value("pointingstate", PointingState.SLEW)
+
+    # wait for all the updates to be processed by the command thread
+    command_thread.join(timeout=30)
+    assert not command_thread.is_alive(), "SetStandbyLPMode did not finish in time"
+    # check that the updates come through
+    assert task_cb.call_args_list == [
+        call(status=TaskStatus.IN_PROGRESS),
+        progress_call("Slew started"),
+        progress_call("DS.Slew started"),
+        progress_call("Fanned out commands: DS.Slew"),
+        progress_call("DS.Slew completed"),
+        progress_call(
+            "The DS has been commanded to Slew to [20.0, 30.0]. "
+            "Monitor the pointing attributes for the completion status of the task."
+        ),
+        call(
+            status=TaskStatus.COMPLETED,
+            result=(
+                ResultCode.OK,
+                "The DS has been commanded to Slew to [20.0, 30.0]. "
+                "Monitor the pointing attributes for the completion status of the task.",
+            ),
+        ),
+    ]
 
 
 @pytest.mark.unit
 @pytest.mark.parametrize(
-    "invalid_slew_args",
+    "invalid_slew_args, args_len",
     [
-        [],
-        [100],
-        [100, 100, 100],
-        [100, 100, 100, 100],
-        [100, 100, 100, 100, 100],
-        [100, 100, 100, 100, 100, 100],
+        ([], 0),
+        ([100], 1),
+        ([100, 100, 100], 3),
+        ([100, 100, 100, 100], 4),
+        ([100, 100, 100, 100, 100], 5),
+        ([100, 100, 100, 100, 100, 100], 6),
     ],
 )
 def test_slew_rejection(
     component_manager: DishManagerComponentManager,
     callbacks: dict[str, MagicMock],
     invalid_slew_args,
+    args_len: int,
+    task_abort_event: threading.Event,
 ) -> None:
     """Verify behaviour of a Slew rejection given too many arguments."""
-    component_manager.slew(invalid_slew_args, callbacks["task_cb"])
+    task_cb = callbacks["task_cb"]
+    component_manager.slew(
+        invalid_slew_args, task_callback=task_cb, task_abort_event=task_abort_event
+    )
 
-    mock_task_callback = callbacks["task_cb"]
-    mock_task_callback.assert_called_once_with(status=TaskStatus.REJECTED)
+    assert task_cb.call_args_list == [
+        call(status=TaskStatus.IN_PROGRESS),
+        call(
+            status=TaskStatus.COMPLETED,
+            result=(
+                ResultCode.REJECTED,
+                f"Expected 2 arguments (az, el) but got {args_len} arg(s).",
+            ),
+        ),
+    ]

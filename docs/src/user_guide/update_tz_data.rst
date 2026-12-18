@@ -15,7 +15,7 @@ ID. The final outcome is reported asynchronously on the ``lrcFinished`` attribut
 
 **Note**:
 
-* SPFRx must not be ignored (``ignoreSpfrx`` must be ``False``).
+* SPFRx must be monitored (``spfrxControlMode`` must not be ``NO_MONITOR_NO_CONTROL``).
 
 How it works
 ^^^^^^^^^^^^
@@ -42,8 +42,8 @@ Command Feedback: A collection of command responses and their meanings
    * - TZ data successfully uploaded
      - UpdateTZData completed. TZ data successfully uploaded to SPFRx.
      - ResultCode.OK
-   * - SPFRx is ignored
-     - UpdateTZData rejected. SPFRx is ignored, cannot upload TZ data.
+   * - ``spfrxControlMode`` is ``NO_MONITOR_NO_CONTROL``
+     - UpdateTZData rejected. SPFRx is in NO_MONITOR_NO_CONTROL mode, cannot upload TZ data.
      - ResultCode.FAILED
    * - ``TZ_DATA_URL`` not set or empty
      - UpdateTZData failed. Environment variable 'TZ_DATA_URL' is not set or is empty; cannot determine where to download the TZ data from.

@@ -14,7 +14,7 @@ from typing import Callable, Dict, List, Optional, Tuple, cast
 import requests
 import tango
 from ska_control_model import (
-    AdminMode,
+    AdminMode,  # ty: ignore[deprecated]
     CommunicationStatus,
     HealthState,
     ResultCode,
@@ -24,10 +24,13 @@ from ska_control_model.future import ControlMode
 from ska_mid_dish_dcp_lib.device.b5dc_device_mappings import (
     B5dcPllState,
 )
-from ska_tango_base.executor import TaskExecutorComponentManager
+from ska_tango_base import faults
+from ska_tango_base.executor import TaskAborted, TaskExecutor
+from ska_tango_base.type_hints import ProgressCallbackType
 
 from ska_mid_dish_manager.component_managers.ap_manager_cm import APComponentManager
 from ska_mid_dish_manager.component_managers.b5dc_cm import B5DCComponentManager
+from ska_mid_dish_manager.component_managers.base_component_manager import BaseComponentManager
 from ska_mid_dish_manager.component_managers.component_manager_types import SubComponentManagers
 from ska_mid_dish_manager.component_managers.ds_cm import DSComponentManager
 from ska_mid_dish_manager.component_managers.spf_cm import SPFComponentManager
@@ -35,7 +38,6 @@ from ska_mid_dish_manager.component_managers.spfrx_cm import SPFRxComponentManag
 from ska_mid_dish_manager.component_managers.wms_cm import WMSComponentManager
 from ska_mid_dish_manager.models.abort_sequence_command_handler import AbortSequenceCommandHandler
 from ska_mid_dish_manager.models.command_actions import (
-    AbortScanSequence,
     ConfigureBand6Action,
     ConfigureBandActionSequence,
     InterlockAckAction,
@@ -84,11 +86,8 @@ from ska_mid_dish_manager.models.dish_enums import (
     TrackInterpolationMode,
     TrackTableLoadMode,
 )
-from ska_mid_dish_manager.models.dish_mode_model import DishModeModel
 from ska_mid_dish_manager.models.dish_state_transition import StateTransition
-from ska_mid_dish_manager.utils.action_helpers import report_task_progress, update_task_status
 from ska_mid_dish_manager.utils.decorators import (
-    check_communicating,
     last_command_failure_decorator,
 )
 from ska_mid_dish_manager.utils.input_validation import (
@@ -100,7 +99,7 @@ from ska_mid_dish_manager.utils.ska_epoch_to_tai import get_current_tai_timestam
 from ska_mid_dish_manager.utils.tango_helpers import TangoDbAccessor
 
 
-class DishManagerComponentManager(TaskExecutorComponentManager):
+class DishManagerComponentManager(BaseComponentManager):
     """A component manager for DishManager.
 
     It watches the component managers of the subservient devices
@@ -110,7 +109,6 @@ class DishManagerComponentManager(TaskExecutorComponentManager):
     def __init__(
         self,
         logger: logging.Logger,
-        command_tracker,
         build_state_callback,
         quality_state_callback,
         tango_device_name: str,
@@ -123,11 +121,15 @@ class DishManagerComponentManager(TaskExecutorComponentManager):
         *args,
         wms_device_names: List[str] = [],
         wind_stow_callback: Optional[Callable] = None,
-        command_progress_callback: Optional[Callable] = None,
+        check_component_controlled: Optional[Callable] = None,
+        clear_scan_id_callback: Optional[Callable] = None,
         record_command_callback: Optional[Callable[[str, bool], None]] = None,
+        last_command_failure_callback: Optional[Callable[[tuple[str, str, str]], None]] = None,
+        last_tango_event_error_callback: Optional[Callable[[str, str, str, str], None]] = None,
+        abort_lrc_callback: Optional[Callable] = None,
+        health_report_callback: Optional[Callable[[HealthState, List[str]], None]] = None,
         **kwargs,
     ):
-        # pylint: disable=useless-super-delegation
         self.logger = logger
         self.tango_device_name = tango_device_name
         self._tango_db_accessor = TangoDbAccessor(logger, tango_device_name)
@@ -176,7 +178,6 @@ class DishManagerComponentManager(TaskExecutorComponentManager):
             logger,
             *args,
             dishmode=default_dish_mode,
-            healthstate=HealthState.UNKNOWN,
             configuredband=Band.NONE,
             capturing=False,
             pointingstate=PointingState.UNKNOWN,
@@ -231,8 +232,6 @@ class DishManagerComponentManager(TaskExecutorComponentManager):
             autowindstowenabled=False,
             meanwindspeed=-1,
             windgust=-1,
-            lastcommandfailure=("0.0", "", ""),
-            lasttangoeventerror=("0.0", "", "", ""),
             dscctrlstate=DscCtrlState.NO_AUTHORITY,
             rfcmplllock=B5dcPllState.NOT_LOCKED,
             rfcmhattenuation=0.0,
@@ -259,7 +258,6 @@ class DishManagerComponentManager(TaskExecutorComponentManager):
             dscsafetystatus="OK",
             dscconnectionstate=CommunicationStatus.DISABLED,
             b5dcserverconnectionstate=CommunicationStatus.DISABLED,
-            healthinfo=[],
             b1healthstate=SPFHealthState.UNKNOWN,
             b2healthstate=SPFHealthState.UNKNOWN,
             b345healthstate=SPFHealthState.UNKNOWN,
@@ -268,16 +266,20 @@ class DishManagerComponentManager(TaskExecutorComponentManager):
         self._build_state_callback = build_state_callback
         self._quality_state_callback = quality_state_callback
         self._wind_stow_callback = wind_stow_callback
-        self._command_progress_callback = command_progress_callback
+        self._check_component_controlled = check_component_controlled
+        self.clear_scan_id_callback = clear_scan_id_callback
         self._record_command_callback = record_command_callback
-        self._dish_mode_model = DishModeModel()
+        self._last_command_failure_callback = last_command_failure_callback
+        self._last_tango_event_error_callback = last_tango_event_error_callback
+        self._abort_lrc_callback = abort_lrc_callback
+        self._health_report_callback = health_report_callback
         self._state_transition = StateTransition()
-        self._command_tracker = command_tracker
         self._state_update_lock = Lock()
         self._stop_event = threading.Event()
         self.watchdog_timer = WatchdogTimer(
             callback_on_timeout=self._stow_on_watchdog_expiry,
         )
+        self._abort_sequence_in_progress = False
         self._wind_stow_active = False
         self._reset_alarm = False
         self._wind_limits = {
@@ -320,6 +322,7 @@ class DishManagerComponentManager(TaskExecutorComponentManager):
                 ),
                 quality_state_callback=self._quality_state_callback,
                 tango_error_callback=self._sub_device_tango_error_occurred,
+                check_component_controlled=self._check_component_controlled,
             ),
             # Override DS subcomponent manager to use APComponentManager if
             # the APFqdn property is configured
@@ -365,6 +368,7 @@ class DishManagerComponentManager(TaskExecutorComponentManager):
                 ),
                 quality_state_callback=self._quality_state_callback,
                 tango_error_callback=self._sub_device_tango_error_occurred,
+                check_component_controlled=self._check_component_controlled,
             )
             if ap_manager_device_fqdn
             else DSComponentManager(
@@ -409,6 +413,7 @@ class DishManagerComponentManager(TaskExecutorComponentManager):
                 ),
                 quality_state_callback=self._quality_state_callback,
                 tango_error_callback=self._sub_device_tango_error_occurred,
+                check_component_controlled=self._check_component_controlled,
             ),
             "SPFRX": SPFRxComponentManager(
                 spfrx_device_fqdn,
@@ -434,7 +439,7 @@ class DishManagerComponentManager(TaskExecutorComponentManager):
                 noisediodemode=NoiseDiodeMode.OFF,
                 periodicnoisediodepars=[0, 0, 0],
                 pseudorandomnoisediodepars=[0, 0, 0],
-                adminmode=AdminMode.OFFLINE,  # ty: ignore[deprecated]
+                adminmode=AdminMode.OFFLINE,
                 communication_state_callback=partial(
                     self._sub_device_communication_state_changed, DishDevice.SPFRX
                 ),
@@ -443,6 +448,7 @@ class DishManagerComponentManager(TaskExecutorComponentManager):
                 ),
                 quality_state_callback=self._quality_state_callback,
                 tango_error_callback=self._sub_device_tango_error_occurred,
+                check_component_controlled=self._check_component_controlled,
             ),
         }
 
@@ -485,6 +491,7 @@ class DishManagerComponentManager(TaskExecutorComponentManager):
                     self._sub_device_component_state_changed, DishDevice.B5DC
                 ),
                 tango_error_callback=self._sub_device_tango_error_occurred,
+                check_component_controlled=self._check_component_controlled,
             )
 
         self.direct_mapped_attrs = {
@@ -577,28 +584,19 @@ class DishManagerComponentManager(TaskExecutorComponentManager):
         """
         self._reset_alarm = value
 
+    @property
+    def abort_sequence_in_progress(self) -> bool:
+        """Indicates whether an abort scan is currently in progress."""
+        return self._abort_sequence_in_progress
+
+    @abort_sequence_in_progress.setter
+    def abort_sequence_in_progress(self, value: bool):
+        """Sets the abort scan in progress state."""
+        self._abort_sequence_in_progress = value
+
     # --------------
     # Helper methods
     # --------------
-    def publish_last_command_failure(self, command: str, reason: str | None = None) -> None:
-        """Update the last command failure attribute.
-
-        Constructs a `lastcommandfailure` record for a failed command and
-        publishes it via the component state callback.
-
-        :param command: The name of the command that failed.
-        :param status: The status returned by the command.
-        :param reason: The reason or failure message returned by the command.
-        """
-        reason = reason or ""
-        failure = (
-            str(time.time()),
-            command,
-            reason,
-        )
-
-        self._update_component_state(lastcommandfailure=failure)
-
     def get_current_tai_offset_from_dsc_with_manual_fallback(self) -> float:
         """Try and get the TAI offset from the DSManager or APManager device.
         Or calulate it manually if that fails.
@@ -617,32 +615,8 @@ class DishManagerComponentManager(TaskExecutorComponentManager):
             return get_current_tai_timestamp_from_unix_time()
         return float(msg)
 
-    def get_currently_executing_lrcs(self) -> List[str]:
-        """Report command ids that are running or waiting to be executed from the task executor.
-
-        :param statuses_to_check: TaskStatuses which count as lrc is executing
-        :returns: a list of all lrcs currently executing or queued
-        """
-        command_idx = 0
-        status_idx = 1
-        cmd_ids = []
-        statuses_to_check = (TaskStatus.STAGING, TaskStatus.QUEUED, TaskStatus.IN_PROGRESS)
-
-        command_statuses = self._command_tracker.command_statuses
-        filtered_command_statuses = [
-            cmd_status
-            for cmd_status in command_statuses
-            if cmd_status[status_idx] in statuses_to_check
-        ]
-
-        if filtered_command_statuses:
-            cmd_ids = [cmd_status[command_idx] for cmd_status in filtered_command_statuses]
-            return cmd_ids
-        # there are no commands in statuses_to_check
-        return cmd_ids
-
-    def is_device_ignored(self, device: str) -> bool:
-        """Return whether a subdevice is disabled for monitoring and control."""
+    def is_device_ignored(self, device: str):
+        """Check whether the given device is ignored."""
         if device == "SPF":
             return self.check_device_control_mode("SPF") == ControlMode.NO_MONITOR_NO_CONTROL
         if device == "SPFRX":
@@ -690,6 +664,13 @@ class DishManagerComponentManager(TaskExecutorComponentManager):
         if "B5DC" in self.sub_component_managers and not self.is_device_ignored("B5DC"):
             active_component_managers["B5DC"] = self.sub_component_managers["B5DC"]
         return active_component_managers
+
+    def get_sub_device_communication_states(self) -> Dict[str, CommunicationStatus]:
+        """Return the communication state of each active (non-ignored) sub-device."""
+        return {
+            name: cm.communication_state
+            for name, cm in self.get_active_sub_component_managers().items()
+        }
 
     def _get_device_attribute_property_value(self, attribute_name) -> Optional[str]:
         """Read memorized attributes values from TangoDB.
@@ -822,26 +803,21 @@ class DishManagerComponentManager(TaskExecutorComponentManager):
         :param: trigger_source: The event requesting the dish to stow.
                  It can be due to either a wind condition or communication loss from client.
         """
-        if self._record_command_callback is not None:
-            self._record_command_callback(trigger_source, True)
-
+        self.record_command(trigger_source, True)
         if self.component_state["dishmode"] == DishMode.STOW:
             # remove any queued tasks on the task executor
-            self.abort_tasks()
+            self.abort_lrc()
             self.logger.info(f"{trigger_source}: Dish is already in STOW mode, no action taken.")
             return
 
         retry_interval = 0.1
         self.logger.info(f"{trigger_source} transitioning dish to STOW.", extra=OPERATOR_TAG)
 
+        self.abort_lrc()
         while not self._stop_event.is_set():
-            wind_stow_id = self._command_tracker.new_command(
-                f"{trigger_source}", completed_callback=None
-            )
-            wind_stow_task_cb = partial(self._command_tracker.update_command_info, wind_stow_id)
-            task_status, _ = self.set_stow_mode(wind_stow_task_cb)
+            result_code, _ = self.set_stow_mode()
 
-            if task_status == TaskStatus.COMPLETED:
+            if result_code != ResultCode.FAILED:
                 break
             self._stop_event.wait(retry_interval)
 
@@ -898,11 +874,18 @@ class DishManagerComponentManager(TaskExecutorComponentManager):
         health_info = []
 
         for key, com_man in self.get_active_sub_component_managers().items():
+            fqdn = com_man._tango_device_fqdn
+            # a lost connection makes the cached health state stale, so report the connection
+            if com_man.communication_state == CommunicationStatus.NOT_ESTABLISHED:
+                health_info.append(
+                    f'{fqdn}: CommunicationStatus.NOT_ESTABLISHED, ["Connection lost"]'
+                )
+                continue
+
             health_state = com_man.component_state.get("healthstate")
             if not isinstance(health_state, IntEnum):
                 continue
 
-            fqdn = com_man._tango_device_fqdn
             state_label = f"{type(health_state).__name__}.{health_state.name}"
 
             if key == "DS" and com_man.component_state.get("healthinfo"):
@@ -916,47 +899,6 @@ class DishManagerComponentManager(TaskExecutorComponentManager):
                 health_info.append(f'{fqdn}: {state_label}, ["Unknown degraded reason"]')
 
         return health_info
-
-    def _start_abort_sequence(
-        self, task_callback: Optional[Callable] = None
-    ) -> Tuple[TaskStatus, str]:
-        """Execute custom abort logic.
-
-        The device has Abort and AbortCommands on its interface. AbortCommands has been deprecated
-        and will be removed in a future release. This ensures that the abort logic is consistent
-        across both commands.
-        """
-        cmds_in_progress = self.get_currently_executing_lrcs()
-        if cmds_in_progress:
-            abort_cmds_in_progress = [
-                cmd_id for cmd_id in cmds_in_progress if "abort" in cmd_id.lower()
-            ]
-            # there should only be one abort command in progress at a time
-            # if there is more than one, reject the new abort request.
-            if len(abort_cmds_in_progress) > 1:
-                self.logger.error("Abort rejected: there is an ongoing abort sequence.")
-                update_task_status(
-                    task_callback,
-                    status=TaskStatus.REJECTED,
-                    result=(ResultCode.REJECTED, "Existing Abort sequence ongoing"),
-                )
-                return TaskStatus.REJECTED, "Existing Abort sequence ongoing"
-
-        if self.component_state.get("dishmode") == DishMode.MAINTENANCE:
-            self.logger.debug("Dish is in MAINTENANCE mode: abort will only cancel LRCs.")
-            # send lrc updates to client if the only action performed is to cancel LRCs
-            self.abort_tasks(task_callback=task_callback)
-            return TaskStatus.IN_PROGRESS, "LRCs are being aborted"
-
-        # use a custom callback to notify the abort sequence
-        # handler when abort task completes draining the queue
-        on_abort_task_complete = partial(
-            self.abort_sequence_handler.on_abort_task_complete, task_callback
-        )
-        self.abort_tasks(task_callback=on_abort_task_complete)  # ty: ignore[invalid-argument-type]
-        self.logger.debug("Queue is being aborted")
-
-        return TaskStatus.IN_PROGRESS, "Abort sequence has started"
 
     def _update_dish_health_state_and_info(self):
         """Compute dish health state and info following health or communication state update."""
@@ -1038,15 +980,75 @@ class DishManagerComponentManager(TaskExecutorComponentManager):
             b5dc_component_state_dict.get("connectionstate", CommunicationStatus.DISABLED),
         )
 
-        # TODO: Investigate double healthState change events
-        self._update_component_state(healthstate=new_health_state)
-
         new_health_info = self.generate_healthinfo()
-        self._update_component_state(healthinfo=new_health_info)
+        self.report_health(new_health_state, new_health_info)
+
+    def report_health(self, health_state: HealthState, health_info: list[str]) -> None:
+        """Report the current health state of the dish manager.
+
+         Adapts the computed health to what the base class report_health() accepts: it
+        rejects UNKNOWN, requires an empty info list for OK and a non-empty one otherwise.
+        OK with sub-device reasons (e.g. DS reporting a DSC safety status while its own
+        healthState is OK) is reported as DEGRADED, so those reasons stay visible.
+        :param health_state: the health state computed from the sub-devices
+        :param health_info: the reasons reported by the sub-devices
+        """
+        if self._health_report_callback is None:
+            return
+        if health_state == HealthState.UNKNOWN:
+            health_state = HealthState.FAILED
+        if health_state == HealthState.OK:
+            if not health_info:
+                self._health_report_callback(HealthState.OK, [])
+                return
+            health_state = HealthState.DEGRADED
+        self._health_report_callback(health_state, health_info or ["reason unknown"])
+
+    def record_command(self, command: str, record_mode: bool = False) -> None:
+        """Record a command issued to the dish manager."""
+        if self._record_command_callback is not None:
+            self._record_command_callback(command, record_mode)
+
+    def record_last_command_failure(self, failure: Tuple[str, str, str]) -> None:
+        """Forward command failures to the owning Tango device signal."""
+        if self._last_command_failure_callback is not None:
+            self._last_command_failure_callback(failure)
+
+    def record_last_tango_event_error(self, error: Tuple[str, str, str, str]) -> None:
+        """Forward last Tango event errors to the owning Tango device signal."""
+        if self._last_tango_event_error_callback is not None:
+            self._last_tango_event_error_callback(*error)
+
+    def abort_lrc(self) -> None:
+        """Abort LRCs."""
+        if self._abort_lrc_callback is not None:
+            self._abort_lrc_callback()
 
     # ---------
     # Callbacks
     # ---------
+
+    def _refresh_communication_state(self) -> None:
+        """Recompute dish manager's communication state from the active sub-devices.
+
+        All ESTABLISHED gives ESTABLISHED, any NOT_ESTABLISHED gives NOT_ESTABLISHED,
+        otherwise DISABLED.
+
+        Pushes on every call, not only when the aggregate changes, so the device
+        status always lists the current set of disconnected sub-devices.
+        """
+        states = self.get_sub_device_communication_states().values()
+
+        if all(state == CommunicationStatus.ESTABLISHED for state in states):
+            aggregate = CommunicationStatus.ESTABLISHED
+        elif any(state == CommunicationStatus.NOT_ESTABLISHED for state in states):
+            aggregate = CommunicationStatus.NOT_ESTABLISHED
+        else:
+            aggregate = CommunicationStatus.DISABLED
+
+        with self._communication_state_lock:
+            self._communication_state = aggregate
+            self._push_communication_state_update(aggregate)
 
     def _sub_device_tango_error_occurred(
         self, device_name: str, attribute_name: str, reason: str
@@ -1060,9 +1062,7 @@ class DishManagerComponentManager(TaskExecutorComponentManager):
         :param attribute_name: name of the attribute the error event was emitted for
         :param reason: the reason reported on the tango error
         """
-        self._update_component_state(
-            lasttangoeventerror=(str(time.time()), device_name, attribute_name, reason)
-        )
+        self.record_last_tango_event_error((str(time.time()), device_name, attribute_name, reason))
 
     def _update_connection_state_attribute(
         self, device: str, connection_state: CommunicationStatus
@@ -1119,23 +1119,8 @@ class DishManagerComponentManager(TaskExecutorComponentManager):
         # report the communication state of the sub device on the connectionState attribute
         self._update_connection_state_attribute(device.name, communication_state)
 
-        active_sub_component_managers = self.get_active_sub_component_managers()
-        sub_devices_communication_states = [
-            component_manager.communication_state
-            for component_manager in active_sub_component_managers.values()
-        ]
-
-        if all(
-            state == CommunicationStatus.ESTABLISHED for state in sub_devices_communication_states
-        ):
-            self._update_communication_state(CommunicationStatus.ESTABLISHED)
-        elif any(
-            state == CommunicationStatus.NOT_ESTABLISHED
-            for state in sub_devices_communication_states
-        ):
-            self._update_communication_state(CommunicationStatus.NOT_ESTABLISHED)
-        else:
-            self._update_communication_state(CommunicationStatus.DISABLED)
+        # Recompute dish manager's communication state from all active sub-devices
+        self._refresh_communication_state()
 
         # Recompute the dish manager healthState following an update to the communication state
         self._update_dish_health_state_and_info()
@@ -1266,7 +1251,7 @@ class DishManagerComponentManager(TaskExecutorComponentManager):
             )
             try:
                 spf_component_manager.write_attribute_value("bandInFocus", band_in_focus)
-            except (tango.DevFailed, ConnectionError):
+            except (tango.DevFailed, RuntimeError, faults.StateModelError):
                 # this will impact configuredBand calculation on dish manager
                 pass
             else:
@@ -1451,58 +1436,6 @@ class DishManagerComponentManager(TaskExecutorComponentManager):
         if "connectionstate" in kwargs:
             self._update_dish_health_state_and_info()
 
-    def complete_maintenance_transition_callback(self, start: bool) -> None:
-        """Handle the transition to MAINTENANCE mode.
-
-        This will set the MaintenanceModeActive property to true and
-        set the dish mode to MAINTENANCE.
-
-        If the dish structure instance is the SKA DS controller
-        the above transition will occur if the dish is in STOW mode.
-        If the dish is not in STOW mode, it will log a error.
-
-        If the dish structure instance is the MeerKAT AP the above transition
-        will occur once the AP reports Maintenance mode.
-        If the AP is not currently reporting mode MAINTENANCE an error is logged.
-
-        :param start: If false then callback runs when long running command is completed.
-                      If true then callback runs when long running command is started.
-        :type start: bool
-        """
-        if not start:
-            ds_cm: DSComponentManager | APComponentManager = cast(
-                DSComponentManager | APComponentManager, self.sub_component_managers["DS"]
-            )
-            # Handle completion of MAINTENANCE mode transition if DS is an
-            # DS Manager instance
-            if isinstance(ds_cm, DSComponentManager):
-                if self.component_state["dishmode"] == DishMode.STOW:
-                    self.logger.debug("Releasing authority from DS.")
-
-                    ds_cm.execute_command("ReleaseAuth", None)
-                    self.logger.debug("Transitioning from STOW to MAINTENANCE mode.")
-                    self._set_maintenance_mode_active()
-                    self._update_component_state(dishmode=DishMode.MAINTENANCE)
-                else:
-                    self.logger.error(
-                        "Cannot transition to MAINTENANCE mode from %s mode.",
-                        self.component_state["dishmode"],
-                    )
-            else:
-                # Handle completion of MAINTENANCE mode transition if DS is an
-                # AP Manager instance
-                ap_operating_mode = ds_cm._component_state.get("operatingmode")
-                if ap_operating_mode == DSOperatingMode.MAINTENANCE:
-                    self.logger.debug("Completing transition to MAINTENANCE mode.")
-                    self._set_maintenance_mode_active()
-                    self._update_component_state(dishmode=DishMode.MAINTENANCE)
-                else:
-                    self.logger.error(
-                        "Cannot transition to MAINTENANCE mode while AP Manager is not "
-                        "reporting mode MAINTENANCE. AP Manager is currently reporting mode: "
-                        f"{ap_operating_mode}.",
-                    )
-
     # ----------------------------------------
     # Command object/ attribute write handlers
     # ----------------------------------------
@@ -1606,11 +1539,14 @@ class DishManagerComponentManager(TaskExecutorComponentManager):
             extra=OPERATOR_TAG,
         )
         self._update_component_state(spfcontrolmode=mode)
+        # narrow the SubComponentManagers union, WMS has no configured_control_mode
+        spf_cm: SPFComponentManager = cast(SPFComponentManager, self.sub_component_managers["SPF"])
+        spf_cm.configured_control_mode = mode
 
         if mode == ControlMode.NO_MONITOR_NO_CONTROL:
-            self.sub_component_managers["SPF"].stop_communicating()
+            spf_cm.stop_communicating()
         else:
-            self.sub_component_managers["SPF"].start_communicating()
+            spf_cm.start_communicating()
 
         if sync:
             self.sync_component_states()
@@ -1637,11 +1573,16 @@ class DishManagerComponentManager(TaskExecutorComponentManager):
             extra=OPERATOR_TAG,
         )
         self._update_component_state(spfrxcontrolmode=mode)
+        # narrow the SubComponentManagers union, WMS has no configured_control_mode
+        spfrx_cm: SPFRxComponentManager = cast(
+            SPFRxComponentManager, self.sub_component_managers["SPFRX"]
+        )
+        spfrx_cm.configured_control_mode = mode
 
         if mode == ControlMode.NO_MONITOR_NO_CONTROL:
-            self.sub_component_managers["SPFRX"].stop_communicating()
+            spfrx_cm.stop_communicating()
         else:
-            self.sub_component_managers["SPFRX"].start_communicating()
+            spfrx_cm.start_communicating()
 
         if sync:
             self.sync_component_states()
@@ -1668,11 +1609,16 @@ class DishManagerComponentManager(TaskExecutorComponentManager):
             extra=OPERATOR_TAG,
         )
         self._update_component_state(b5dccontrolmode=mode)
+        # narrow the SubComponentManagers union, WMS has no configured_control_mode
+        b5dc_cm: B5DCComponentManager = cast(
+            B5DCComponentManager, self.sub_component_managers["B5DC"]
+        )
+        b5dc_cm.configured_control_mode = mode
 
         if mode == ControlMode.NO_MONITOR_NO_CONTROL:
-            self.sub_component_managers["B5DC"].stop_communicating()
+            b5dc_cm.stop_communicating()
         else:
-            self.sub_component_managers["B5DC"].start_communicating()
+            b5dc_cm.start_communicating()
 
         if sync:
             self.sync_component_states()
@@ -1693,6 +1639,42 @@ class DishManagerComponentManager(TaskExecutorComponentManager):
                     component_manager.clear_monitored_attributes()
                     component_manager.update_state_from_monitored_attributes()
 
+    def reapply_pointing_model(
+        self,
+        band_param_name: str,
+        band_name: str,
+    ) -> Tuple[ResultCode, str]:
+        """Apply pointing model parameters for a given band if they exist and are not all zeros.
+
+        Args:
+            band_param_name: The key in component_state for this band.
+            band_name: Name/identifier of the band (for logging).
+
+        Returns:
+            ResultCode.OK if successful, otherwise ResultCode.FAILED and an error message.
+
+        """
+        try:
+            values = self.component_state[band_param_name]
+
+            if values:
+                self.update_pointing_model_params(band_param_name, values)
+                self.logger.info(
+                    f"Pointing model for band {band_name} applied successfully", extra=OPERATOR_TAG
+                )
+            else:
+                self.logger.info(
+                    f"Skipped applying pointing model for band {band_name} "
+                    "due to invalid params: []",
+                    extra=OPERATOR_TAG,
+                )
+            return ResultCode.OK, "Pointing model applied successfully"
+        except (tango.DevFailed, ValueError) as err:
+            self.logger.error(
+                f"Failed to apply pointing model for band {band_name}: {err}", extra=OPERATOR_TAG
+            )
+            return ResultCode.FAILED, str(err)
+
     def update_pointing_model_params(self, attr: str, values: list[float]) -> None:
         """Update band pointing model parameters for the given attribute."""
         try:
@@ -1707,13 +1689,13 @@ class DishManagerComponentManager(TaskExecutorComponentManager):
                 DSComponentManager | APComponentManager, self.sub_component_managers["DS"]
             )
             ds_com_man.write_attribute_value(attr, values)
-        except tango.DevFailed:
+        except (tango.DevFailed, RuntimeError, faults.StateModelError):
             raise
 
     @last_command_failure_decorator
     def track_load_table(
         self, sequence_length: int, table: list[float], load_mode: TrackTableLoadMode
-    ) -> Tuple[TaskStatus, str]:
+    ) -> Tuple[ResultCode, str]:
         """Load the track table."""
         float_list = [load_mode, sequence_length]
         float_list.extend(table)
@@ -1721,173 +1703,124 @@ class DishManagerComponentManager(TaskExecutorComponentManager):
             DSComponentManager | APComponentManager, self.sub_component_managers["DS"]
         )
         task_status, msg = ds_cm.execute_command("TrackLoadTable", float_list)
-        return task_status, msg
+        if task_status == TaskStatus.FAILED:
+            return ResultCode.FAILED, msg
+        return ResultCode.OK, msg
 
-    @check_communicating
     @last_command_failure_decorator
+    @TaskExecutor.task
     def set_standby_lp_mode(
-        self, task_callback: Optional[Callable] = None
-    ) -> Tuple[TaskStatus, str]:
+        self,
+        progress_callback: ProgressCallbackType,
+        task_abort_event: threading.Event,
+    ) -> Tuple[ResultCode, str]:
         """Transition the dish to STANDBY_LP mode."""
-        _is_set_standby_lp_allowed = partial(
-            self._dish_mode_model.is_command_allowed,
-            "SetStandbyLPMode",
-            component_manager=self,
-            progress_callback=self._command_progress_callback,
+        command_action = SetStandbyLPModeAction(
+            self.logger, self, self.get_action_timeout(), progress_callback=progress_callback
         )
-        status, response = self.submit_task(
-            SetStandbyLPModeAction(self.logger, self, self.get_action_timeout()).execute,
-            is_cmd_allowed=_is_set_standby_lp_allowed,
-            task_callback=task_callback,
-        )
-        return status, response
+        result_code, msg = command_action.execute(task_abort_event)
+        return result_code, msg
 
-    @check_communicating
     @last_command_failure_decorator
+    @TaskExecutor.task
     def set_standby_fp_mode(
-        self, task_callback: Optional[Callable] = None
-    ) -> Tuple[TaskStatus, str]:
+        self,
+        progress_callback: ProgressCallbackType,
+        task_abort_event: threading.Event,
+    ) -> Tuple[ResultCode, str]:
         """Transition the dish to STANDBY_FP mode."""
-        _is_set_standby_fp_allowed = partial(
-            self._dish_mode_model.is_command_allowed,
-            "SetStandbyFPMode",
-            component_manager=self,
-            progress_callback=self._command_progress_callback,
+        command_action = SetStandbyFPModeAction(
+            self.logger, self, self.get_action_timeout(), progress_callback=progress_callback
         )
-        status, response = self.submit_task(
-            SetStandbyFPModeAction(self.logger, self, self.get_action_timeout()).execute,
-            is_cmd_allowed=_is_set_standby_fp_allowed,
-            task_callback=task_callback,
-        )
-        return status, response
+        result_code, msg = command_action.execute(task_abort_event)
+        return result_code, msg
 
-    @check_communicating
     @last_command_failure_decorator
+    @TaskExecutor.task
     def set_maintenance_mode(
-        self, task_callback: Optional[Callable] = None
-    ) -> Tuple[TaskStatus, str]:
+        self,
+        progress_callback: ProgressCallbackType,
+        task_abort_event: threading.Event,
+    ) -> Tuple[ResultCode, str]:
         """Transition the dish to MAINTENANCE mode."""
-        _is_set_maintenance_mode_allowed = partial(
-            self._dish_mode_model.is_command_allowed,
-            "SetMaintenanceMode",
-            component_manager=self,
-            progress_callback=self._command_progress_callback,
+        command_action = SetMaintenanceModeAction(
+            self.logger,
+            self,
+            self.get_action_timeout(),
+            progress_callback=progress_callback,
         )
+        result_code, msg = command_action.execute(task_abort_event)
+        return result_code, msg
 
-        status, response = self.submit_task(
-            SetMaintenanceModeAction(self.logger, self, self.get_action_timeout()).execute,
-            is_cmd_allowed=_is_set_maintenance_mode_allowed,
-            task_callback=task_callback,
-        )
-        return status, response
-
-    @check_communicating
     @last_command_failure_decorator
-    def track_cmd(self, task_callback: Optional[Callable] = None) -> Tuple[TaskStatus, str]:
+    @TaskExecutor.task
+    def track_cmd(
+        self, progress_callback: ProgressCallbackType, task_abort_event: threading.Event
+    ) -> Tuple[ResultCode, str]:
         """Track the commanded pointing position."""
+        command_action = TrackAction(self.logger, self, progress_callback=progress_callback)
+        result_code, msg = command_action.execute(task_abort_event)
+        return result_code, msg
 
-        def _is_track_cmd_allowed():
-            if self.component_state["dishmode"] != DishMode.OPERATE:
-                msg = (
-                    "Track command rejected for current dishMode. "
-                    "Track command is allowed for dishMode OPERATE"
-                )
-                report_task_progress(msg, self._command_progress_callback)
-                self.publish_last_command_failure("track", msg)
-                return False
-            if self.component_state["pointingstate"] != PointingState.READY:
-                msg = (
-                    "Track command rejected for current pointingState. "
-                    "Track command is allowed for pointingState READY"
-                )
-                report_task_progress(msg, self._command_progress_callback)
-                self.publish_last_command_failure("track", msg)
-                return False
-            return True
-
-        status, response = self.submit_task(
-            TrackAction(self.logger, self).execute,
-            is_cmd_allowed=_is_track_cmd_allowed,
-            task_callback=task_callback,
-        )
-        return status, response
-
-    @check_communicating
     @last_command_failure_decorator
-    def track_stop_cmd(self, task_callback: Optional[Callable] = None) -> Tuple[TaskStatus, str]:
+    @TaskExecutor.task
+    def track_stop_cmd(
+        self, progress_callback: ProgressCallbackType, task_abort_event: threading.Event
+    ) -> Tuple[ResultCode, str]:
         """Stop tracking."""
-
-        def _is_track_stop_cmd_allowed():
-            dish_mode = self.component_state["dishmode"]
-            pointing_state = self.component_state["pointingstate"]
-            if dish_mode != DishMode.OPERATE and pointing_state not in [
-                PointingState.TRACK,
-                PointingState.SLEW,
-            ]:
-                self.publish_last_command_failure(
-                    "track_stop",
-                    "Command not allowed. DishMode is not OPERATE and"
-                    " PointingState is not SLEW/TRACK.",
-                )
-                return False
-            return True
-
-        status, response = self.submit_task(
-            TrackStopAction(self.logger, self, self.get_action_timeout()).execute,
-            is_cmd_allowed=_is_track_stop_cmd_allowed,
-            task_callback=task_callback,
+        command_action = TrackStopAction(
+            self.logger,
+            self,
+            timeout_s=self.get_action_timeout(),
+            progress_callback=progress_callback,
         )
-        return status, response
+        result_code, msg = command_action.execute(task_abort_event)
+        return result_code, msg
 
-    @check_communicating
     @last_command_failure_decorator
-    def set_operate_mode(self, task_callback: Optional[Callable] = None) -> Tuple[TaskStatus, str]:
+    @TaskExecutor.task
+    def set_operate_mode(
+        self, progress_callback: ProgressCallbackType, task_abort_event: threading.Event
+    ) -> Tuple[ResultCode, str]:
         """Fanout commands to subdevices to set operate mode.
 
-        :param task_callback: task callback, defaults to None
-        :type task_callback: Optional[Callable], optional
-        :param task_callback: task callback, defaults to None
-        :type task_callback: Optional[Callable], optional
+        :param progress_callback: progress callback
+        :type progress_callback: ProgressCallbackType
+        :param task_abort_event: task abort event
+        :type task_abort_event: threading.Event
         :return: Result status and message
-        :rtype: Tuple[TaskStatus, str]
+        :rtype: Tuple[ResultCode, str]
         """
-
-        def _is_set_operate_cmd_allowed():
-            if self.component_state["dishmode"] != DishMode.STANDBY_FP:
-                msg = (
-                    "Set operate mode command rejected for current dishMode. "
-                    "Set operate mode command is allowed for dishMode STANDBY_FP"
-                )
-                report_task_progress(msg, self._command_progress_callback)
-                self.publish_last_command_failure("set_operate", msg)
-                return False
-            return True
-
-        status, response = self.submit_task(
-            SetOperateModeAction(
-                self.logger,
-                self,
-            ).execute,
-            is_cmd_allowed=_is_set_operate_cmd_allowed,
-            task_callback=task_callback,
+        command_action = SetOperateModeAction(
+            self.logger,
+            self,
+            timeout_s=self.get_action_timeout(),
+            progress_callback=progress_callback,
         )
-        return status, response
+        result_code, msg = command_action.execute(task_abort_event)
+        return result_code, msg
 
-    @check_communicating
     @last_command_failure_decorator
+    @TaskExecutor.task
     def configure_band_cmd(
-        self, band: Band, synchronise: bool, task_callback: Optional[Callable] = None
-    ) -> Tuple[TaskStatus, str]:
+        self,
+        band: Band,
+        synchronise: bool,
+        progress_callback: ProgressCallbackType,
+        task_abort_event: threading.Event,
+    ) -> Tuple[ResultCode, str]:
         """Configure the given band.
 
-        :param band_number: Selected band
-        :type band_number: Band
+        :param band: Selected band
+        :type band: Band
         :param synchronise: Passed on to SPFRx
         :type synchronise: bool
-        :param task_callback: task callback, defaults to None
-        :type task_callback: Optional[Callable], optional
+        :param progress_callback: progress callback
+        :type progress_callback: ProgressCallbackType
+        :param task_abort_event: task abort event
+        :type task_abort_event: threading.Event
         :return: Result status and message
-        :rtype: Tuple[TaskStatus, str]
+        :rtype: Tuple[ResultCode, str]
         """
         req_cmd = f"ConfigureBand{int(band)}"
         if band == Band.B5a:
@@ -1895,95 +1828,83 @@ class DishManagerComponentManager(TaskExecutorComponentManager):
         if band == Band.B5b:
             req_cmd = "ConfigureBand5b"
 
-        _is_configure_band_cmd_allowed = partial(
-            self._dish_mode_model.is_command_allowed,
-            req_cmd,
-            component_manager=self,
-            progress_callback=self._command_progress_callback,
+        command_action = ConfigureBandActionSequence(
+            self.logger,
+            self,
+            band=band,
+            synchronise=synchronise,
+            requested_cmd=req_cmd,
+            timeout_s=self.get_action_timeout(),
+            progress_callback=progress_callback,
         )
+        result_code, msg = command_action.execute(task_abort_event)
+        return result_code, msg
 
-        status, response = self.submit_task(
-            ConfigureBandActionSequence(
-                self.logger,
-                self,
-                band=band,
-                synchronise=synchronise,
-                requested_cmd=req_cmd,
-                timeout_s=self.get_action_timeout(),
-            ).execute,
-            is_cmd_allowed=_is_configure_band_cmd_allowed,
-            task_callback=task_callback,
-        )
-        return status, response
-
-    @check_communicating
     @last_command_failure_decorator
+    @TaskExecutor.task
     def configure_band_six_cmd(
         self,
-        task_callback: Optional[Callable] = None,
-    ) -> Tuple[TaskStatus, str]:
+        progress_callback: ProgressCallbackType,
+        task_abort_event: threading.Event,
+    ) -> Tuple[ResultCode, str]:
         """Configure band 6. This only set the DSC to indexer postition 7.
 
-        :param task_callback: task callback, defaults to None
-        :type task_callback: Optional[Callable], optional
+        :param progress_callback: progress callback
+        :type progress_callback: ProgressCallbackType
+        :param task_abort_event: task abort event
+        :type task_abort_event: threading.Event
         :return: Result status and message
-        :rtype: Tuple[TaskStatus, str]
+        :rtype: Tuple[ResultCode, str]
         """
-        status, response = self.submit_task(
-            ConfigureBand6Action(
-                self.logger,
-                self,
-                timeout_s=self.get_action_timeout(),
-            ).execute,
-            task_callback=task_callback,
+        command_action = ConfigureBand6Action(
+            self.logger,
+            self,
+            timeout_s=self.get_action_timeout(),
+            progress_callback=progress_callback,
         )
-        return status, response
+        result_code, msg = command_action.execute(task_abort_event)
+        return result_code, msg
 
-    @check_communicating
     @last_command_failure_decorator
+    @TaskExecutor.task
     def configure_band_with_json(
         self,
         data: str,
-        task_callback: Optional[Callable] = None,
-    ) -> Tuple[TaskStatus, str]:
+        progress_callback: ProgressCallbackType,
+        task_abort_event: threading.Event,
+    ) -> Tuple[ResultCode, str]:
         """Configure frequency band using JSON string.
 
         :param data: JSON string containing band configuration parameters.
         :type data: str
-        :param task_callback: task callback, defaults to None
-        :type task_callback: Optional[Callable], optional
+        :param progress_callback: progress callback
+        :type progress_callback: ProgressCallbackType
+        :param task_abort_event: threading event to signal task abortion
+        :type task_abort_event: threading.Event
         :return: Result status and message
-        :rtype: Tuple[TaskStatus, str]
+        :rtype: Tuple[ResultCode, str]
         """
-        _is_configure_band_cmd_allowed = partial(
-            self._dish_mode_model.is_command_allowed,
-            "ConfigureBand",
-            component_manager=self,
-            progress_callback=self._command_progress_callback,
-        )
-
         try:
             config_dict = validate_configure_band_input(data)
             data = json.dumps(config_dict)
         except ConfigureBandValidationError as err:
             self.logger.error("Error parsing JSON for configure band command.")
-            return TaskStatus.FAILED, str(err)
+            return ResultCode.FAILED, str(err)
         except ValueError:
             # JSON validation and error handling will be actioned by the SPFRx.
             pass
 
-        status, response = self.submit_task(
-            ConfigureBandActionSequence(
-                self.logger,
-                self,
-                data=data,
-                requested_cmd="ConfigureBand",
-                timeout_s=self.get_action_timeout(),
-            ).execute,
-            is_cmd_allowed=_is_configure_band_cmd_allowed,
-            task_callback=task_callback,
+        command_action = ConfigureBandActionSequence(
+            self.logger,
+            self,
+            data=data,
+            requested_cmd="ConfigureBand",
+            timeout_s=self.get_action_timeout(),
+            progress_callback=progress_callback,
         )
-        return status, response
+
+        result_code, msg = command_action.execute(task_abort_event)
+        return result_code, msg
 
     def handle_exit_maintenance_mode_transition(self) -> None:
         """Handles state transition from maintenance mode.
@@ -2009,134 +1930,74 @@ class DishManagerComponentManager(TaskExecutorComponentManager):
         self.logger.info(
             "Updating dish manager dishmode to %s.", new_dish_mode, extra=OPERATOR_TAG
         )
+        # TODO: send this update to the device interface
+        # using Signal so that the command is not blocked
         self._update_component_state(dishmode=new_dish_mode)
 
     @last_command_failure_decorator
-    def set_stow_mode(self, task_callback: Optional[Callable] = None) -> Tuple[TaskStatus, str]:
+    def set_stow_mode(self) -> Tuple[ResultCode, str]:
         """Transition the dish to STOW mode."""
         ds_cm: DSComponentManager | APComponentManager = cast(
             DSComponentManager | APComponentManager, self.sub_component_managers["DS"]
         )
         task_status, msg = ds_cm.execute_command("Stow", None)
         if task_status == TaskStatus.FAILED:
-            update_task_status(task_callback, status=TaskStatus.FAILED, exception=msg)
-            return TaskStatus.FAILED, msg
+            return ResultCode.FAILED, msg
 
-        report_task_progress(
-            "Stow called, monitor dishmode for LRC completed", self._command_progress_callback
+        return (
+            ResultCode.STARTED,
+            "Stow called on Dish Structure, monitor achievedPointing and dishmode",
         )
-        update_task_status(
-            task_callback,
-            status=TaskStatus.COMPLETED,
-        )
-        # abort queued and running tasks on the task executor
-        self.abort_tasks()
 
-        return TaskStatus.COMPLETED, "Stow called, monitor dishmode for LRC completed"
-
-    @check_communicating
     @last_command_failure_decorator
+    @TaskExecutor.task
     def slew(
-        self, values: list[float], task_callback: Optional[Callable] = None
-    ) -> Tuple[TaskStatus, str]:
+        self,
+        values: list[float],
+        progress_callback: ProgressCallbackType,
+        task_abort_event: threading.Event,
+    ) -> Tuple[ResultCode, str]:
         """Slew the dish."""
         if len(values) != 2:
-            update_task_status(task_callback, status=TaskStatus.REJECTED)
             return (
-                TaskStatus.REJECTED,
+                ResultCode.REJECTED,
                 f"Expected 2 arguments (az, el) but got {len(values)} arg(s).",
             )
 
-        def _is_slew_cmd_allowed():
-            if self.component_state["dishmode"] != DishMode.OPERATE:
-                msg = (
-                    "Slew command rejected for current dishMode. "
-                    "Slew command is allowed for dishMode OPERATE"
-                )
-                report_task_progress(msg, self._command_progress_callback)
-                self.publish_last_command_failure("slew", msg)
-                return False
-            if self.component_state["pointingstate"] != PointingState.READY:
-                msg = (
-                    "Slew command rejected for current pointingState. "
-                    "Slew command is allowed for pointingState READY"
-                )
-                report_task_progress(msg, self._command_progress_callback)
-                self.publish_last_command_failure("slew", msg)
-                return False
-            return True
-
-        status, response = self.submit_task(
-            SlewAction(
-                self.logger,
-                self,
-                target=values,
-            ).execute,
-            is_cmd_allowed=_is_slew_cmd_allowed,
-            task_callback=task_callback,
+        command_action = SlewAction(
+            self.logger,
+            self,
+            target=values,
+            progress_callback=progress_callback,
         )
-        return status, response
+        result_code, msg = command_action.execute(task_abort_event)
+        return result_code, msg
 
     @last_command_failure_decorator
-    def scan(
-        self, scanid: str, task_callback: Optional[Callable] = None
-    ) -> Tuple[TaskStatus, str]:
-        """Scan a target."""
-        status, response = self.submit_task(self._scan, args=[scanid], task_callback=task_callback)
-        return status, response
-
-    def _scan(
-        self, scanid: str, task_abort_event=None, task_callback: Optional[Callable] = None
-    ) -> None:
-        """Scan a target."""
-        report_task_progress("Setting scanID", self._command_progress_callback)
-        update_task_status(task_callback, status=TaskStatus.IN_PROGRESS)
-        self._update_component_state(scanid=scanid)
-        report_task_progress("Scan completed", self._command_progress_callback)
-        update_task_status(
-            task_callback, status=TaskStatus.COMPLETED, result=(ResultCode.OK, "Scan completed")
-        )
-
-    @last_command_failure_decorator
-    def end_scan(self, task_callback: Optional[Callable] = None) -> Tuple[TaskStatus, str]:
-        """Clear the scanid."""
-        status, response = self.submit_task(self._end_scan, args=[], task_callback=task_callback)
-        return status, response
-
-    def _end_scan(self, task_abort_event=None, task_callback: Optional[Callable] = None) -> None:
-        """Clear the scanid."""
-        report_task_progress("Clearing scanID", self._command_progress_callback)
-        update_task_status(task_callback, status=TaskStatus.IN_PROGRESS)
-        self._update_component_state(scanid="")
-        report_task_progress("EndScan completed", self._command_progress_callback)
-        update_task_status(
-            task_callback, status=TaskStatus.COMPLETED, result=(ResultCode.OK, "EndScan completed")
-        )
-
-    @check_communicating
-    @last_command_failure_decorator
+    @TaskExecutor.task
     def track_load_static_off(
-        self, values: list[float], task_callback: Optional[Callable] = None
-    ) -> Tuple[TaskStatus, str]:
+        self,
+        values: list[float],
+        progress_callback: ProgressCallbackType,
+        task_abort_event: threading.Event,
+    ) -> Tuple[ResultCode, str]:
         """Load the static pointing model offsets."""
         if len(values) != 2:
-            update_task_status(task_callback, status=TaskStatus.REJECTED)
             return (
-                TaskStatus.REJECTED,
+                ResultCode.REJECTED,
                 f"Expected 2 arguments (off_xel, off_el) but got {len(values)} arg(s).",
             )
 
-        status, response = self.submit_task(
-            TrackLoadStaticOffAction(
-                self.logger,
-                self,
-                off_xel=values[0],
-                off_el=values[1],
-                timeout_s=self.get_action_timeout(),
-            ).execute,
-            task_callback=task_callback,
+        command_action = TrackLoadStaticOffAction(
+            self.logger,
+            self,
+            off_xel=values[0],
+            off_el=values[1],
+            timeout_s=self.get_action_timeout(),
+            progress_callback=progress_callback,
         )
-        return status, response
+        result_code, msg = command_action.execute(task_abort_event)
+        return result_code, msg
 
     @last_command_failure_decorator
     def set_kvalue(self, k_value: float) -> Tuple[ResultCode, str]:
@@ -2149,32 +2010,39 @@ class DishManagerComponentManager(TaskExecutorComponentManager):
         )
         task_status, msg = spfrx_cm.execute_command("SetKValue", k_value)
         if task_status == TaskStatus.FAILED:
-            return (ResultCode.FAILED, msg)
-        return (ResultCode.OK, msg)
+            return ResultCode.FAILED, msg
+        return ResultCode.OK, msg
 
     @last_command_failure_decorator
-    def update_tz_data(self, task_callback: Optional[Callable] = None) -> Tuple[TaskStatus, str]:
+    @TaskExecutor.task
+    def update_tz_data(
+        self, progress_callback: ProgressCallbackType, task_abort_event: threading.Event
+    ) -> Tuple[ResultCode, str]:
         """Download the latest TZ data file and upload it to SPFRx.
 
         The URL of the file to download is read from the environment variable named by
         :data:`TZ_DATA_URL_ENV_VAR`. The downloaded file is base64 encoded and forwarded
         to SPFRx via its ``UpdateTZData`` command.
         """
-        status, response = self.submit_task(
-            self._update_tz_data, args=[], task_callback=task_callback
+        return self._update_tz_data(
+            progress_callback=progress_callback, task_abort_event=task_abort_event
         )
-        return status, response
 
     def _update_tz_data(
-        self, task_abort_event=None, task_callback: Optional[Callable] = None
-    ) -> None:
+        self,
+        progress_callback: ProgressCallbackType | None = None,
+        task_abort_event: threading.Event | None = None,
+    ) -> Tuple[ResultCode, str]:
         """Download the latest TZ data file and upload it to SPFRx.
 
         The URL of the file to download is read from the environment variable named by
         :data:`TZ_DATA_URL_ENV_VAR`. The downloaded file is base64 encoded and forwarded
         to SPFRx via its ``UpdateTZData`` command.
         """
-        update_task_status(task_callback, status=TaskStatus.IN_PROGRESS)
+        if task_abort_event is not None and task_abort_event.is_set():
+            if progress_callback is not None:
+                progress_callback(progress_info="UpdateTZData was aborted")
+            raise TaskAborted()
 
         if self.is_device_ignored("SPFRX"):
             message = (
@@ -2182,12 +2050,7 @@ class DishManagerComponentManager(TaskExecutorComponentManager):
                 "mode, cannot upload TZ data."
             )
             self.logger.error(message)
-            update_task_status(
-                task_callback,
-                status=TaskStatus.FAILED,
-                result=(ResultCode.FAILED, message),
-            )
-            return
+            return ResultCode.FAILED, message
 
         # Read the URL to download the TZ data file from.
         tz_data_url = os.getenv(TZ_DATA_URL_ENV_VAR)
@@ -2197,29 +2060,18 @@ class DishManagerComponentManager(TaskExecutorComponentManager):
                 "set or is empty; cannot determine where to download the TZ data from."
             )
             self.logger.error(message)
-            update_task_status(
-                task_callback,
-                status=TaskStatus.FAILED,
-                result=(ResultCode.FAILED, message),
-            )
-            return
+            return ResultCode.FAILED, message
 
         # Download the TZ data file.
-        report_task_progress(
-            f"Downloading TZ data from {tz_data_url}", self._command_progress_callback
-        )
+        if progress_callback:
+            progress_callback(progress_info=f"Downloading TZ data from {tz_data_url}")
         try:
             response = requests.get(tz_data_url, timeout=TZ_DATA_DOWNLOAD_TIMEOUT_S)
             response.raise_for_status()
         except requests.exceptions.RequestException:
             message = f"UpdateTZData failed. Could not download TZ data from {tz_data_url}."
             self.logger.exception(message)
-            update_task_status(
-                task_callback,
-                status=TaskStatus.FAILED,
-                result=(ResultCode.FAILED, message),
-            )
-            return
+            return ResultCode.FAILED, message
 
         tz_data_bytes = response.content
         self.logger.info("Downloaded %d bytes of TZ data from %s", len(tz_data_bytes), tz_data_url)
@@ -2230,15 +2082,11 @@ class DishManagerComponentManager(TaskExecutorComponentManager):
         except (ValueError, TypeError):
             message = "UpdateTZData failed. Could not base64 encode the downloaded TZ data."
             self.logger.exception(message)
-            update_task_status(
-                task_callback,
-                status=TaskStatus.FAILED,
-                result=(ResultCode.FAILED, message),
-            )
-            return
+            return ResultCode.FAILED, message
 
         # Forward the encoded TZ data to SPFRx.
-        report_task_progress("Uploading TZ data to SPFRx", self._command_progress_callback)
+        if progress_callback:
+            progress_callback(progress_info="Uploading TZ data to SPFRx")
         spfrx_cm: SPFRxComponentManager = cast(
             SPFRxComponentManager, self.sub_component_managers["SPFRX"]
         )
@@ -2249,35 +2097,22 @@ class DishManagerComponentManager(TaskExecutorComponentManager):
         except Exception:  # pylint: disable=broad-except
             message = "UpdateTZData failed. Unexpected error while calling UpdateTZData on SPFRx."
             self.logger.exception(message)
-            update_task_status(
-                task_callback,
-                status=TaskStatus.FAILED,
-                result=(ResultCode.FAILED, message),
-            )
-            return
+            return ResultCode.FAILED, message
 
         if task_status == TaskStatus.FAILED:
             message = f"UpdateTZData failed. SPFRx rejected the TZ data upload: {msg}"
             self.logger.error(message)
-            update_task_status(
-                task_callback,
-                status=TaskStatus.FAILED,
-                result=(ResultCode.FAILED, message),
-            )
-            return
+            return ResultCode.FAILED, message
 
         message = "UpdateTZData completed. TZ data successfully uploaded to SPFRx."
         self.logger.info(message)
-        report_task_progress(message, self._command_progress_callback)
-        update_task_status(
-            task_callback,
-            status=TaskStatus.COMPLETED,
-            result=(ResultCode.OK, message),
-        )
+
+        if progress_callback:
+            progress_callback(progress_info=message)
+        return ResultCode.OK, message
 
     @last_command_failure_decorator
     def apply_pointing_model(self, json_object) -> Tuple[ResultCode, str]:
-        # pylint: disable=R0911
         """Updates a band's coefficient parameters with a given JSON input.
         Note, all 18 coefficients need to be present in the JSON object,the Dish ID
         should be correct, the appropriate unit should be present and coefficient values
@@ -2436,7 +2271,7 @@ class DishManagerComponentManager(TaskExecutorComponentManager):
                 f"Successfully wrote the following values {coefficients} "
                 f"to band {band_value} on DS"
             )
-        except tango.DevFailed as err:
+        except (tango.DevFailed, RuntimeError, faults.StateModelError) as err:
             result_code = ResultCode.FAILED
             message = str(err)
 
@@ -2450,7 +2285,7 @@ class DishManagerComponentManager(TaskExecutorComponentManager):
         try:
             ds_cm.write_attribute_value("trackInterpolationMode", interpolation_mode)
             self.logger.debug("Successfully updated trackInterpolationMode on DSManager.")
-        except tango.DevFailed:
+        except (tango.DevFailed, RuntimeError, faults.StateModelError):
             raise
         return (ResultCode.OK, "Successfully updated trackInterpolationMode on DSManager")
 
@@ -2462,7 +2297,7 @@ class DishManagerComponentManager(TaskExecutorComponentManager):
         try:
             spfrx_cm.write_attribute_value("noiseDiodeMode", noise_diode_mode)
             self.logger.debug("Successfully updated noiseDiodeMode on SPFRx.")
-        except tango.DevFailed:
+        except (tango.DevFailed, RuntimeError, faults.StateModelError):
             raise
         return (ResultCode.OK, "Successfully updated noiseDiodeMode on SPFRx")
 
@@ -2484,7 +2319,7 @@ class DishManagerComponentManager(TaskExecutorComponentManager):
             try:
                 spfrx_cm.write_attribute_value("periodicNoiseDiodePars", values)
                 self.logger.debug("Successfully updated periodicNoiseDiodePars on SPFRx.")
-            except tango.DevFailed:
+            except (tango.DevFailed, RuntimeError, faults.StateModelError):
                 raise
         else:
             raise AssertionError(
@@ -2513,7 +2348,7 @@ class DishManagerComponentManager(TaskExecutorComponentManager):
             try:
                 spfrx_cm.write_attribute_value("pseudoRandomNoiseDiodePars", values)
                 self.logger.debug("Successfully updated pseudoRandomNoiseDiodePars on SPFRx.")
-            except tango.DevFailed:
+            except (tango.DevFailed, RuntimeError, faults.StateModelError):
                 raise
         else:
             raise AssertionError(
@@ -2524,40 +2359,6 @@ class DishManagerComponentManager(TaskExecutorComponentManager):
 
         return (ResultCode.OK, "Successfully updated pseudoRandomNoiseDiodePars on SPFRx")
 
-    @check_communicating
-    def abort_commands(self, task_callback: Optional[Callable] = None) -> Tuple[TaskStatus, str]:
-        """Override the abort_commands method to ensure that custom
-        abort logic is executed when dp.AbortCommands is called.
-
-        Remove after dp.AbortCommands is deprecated and removed from base device.
-        """
-        return self._start_abort_sequence(task_callback=task_callback)
-
-    @check_communicating
-    def abort(self, task_callback: Optional[Callable] = None) -> Tuple[TaskStatus, str]:
-        """Override the abort method to ensure that
-        custom abort logic is executed when dp.Abort is called.
-        """
-        return self._start_abort_sequence(task_callback=task_callback)
-
-    @check_communicating
-    def abort_scan(self, task_callback: Optional[Callable] = None) -> Tuple[TaskStatus, str]:
-        """Issue abort sequence.
-
-        :param task_callback: Callback for task status updates
-        """
-        if self.component_state.get("dishmode") == DishMode.MAINTENANCE:
-            self.abort_tasks(task_callback=task_callback)
-            self.logger.debug("Dish is in MAINTENANCE mode: abort will only cancel LRCs.")
-            return TaskStatus.QUEUED, "Aborting tasks"
-
-        status, response = self.submit_task(
-            AbortScanSequence(self.logger, self).execute,
-            is_cmd_allowed=None,
-            task_callback=task_callback,
-        )
-        return status, response
-
     def set_dsc_power_limit_kw(self, power_limit: float) -> Tuple[ResultCode, str]:
         """Set the DSC Power Limit kW on the DS or AP Manager."""
         ds_cm: DSComponentManager | APComponentManager = cast(
@@ -2567,11 +2368,10 @@ class DishManagerComponentManager(TaskExecutorComponentManager):
             ds_cm.write_attribute_value("dscPowerLimitKw", power_limit)
             self.logger.debug("Successfully updated dscPowerLimitKw on DS.")
             self._update_component_state(dscpowerlimitkw=power_limit)
-        except tango.DevFailed:
+        except (tango.DevFailed, RuntimeError, faults.StateModelError):
             raise
         return (ResultCode.OK, "Successfully updated dscPowerLimitKw on DS")
 
-    @check_communicating
     @last_command_failure_decorator
     def reset_track_table(self) -> Tuple[ResultCode, List[float] | str]:
         """Reset the track table."""
@@ -2584,14 +2384,14 @@ class DishManagerComponentManager(TaskExecutorComponentManager):
         reset_point = [timestamp, 0.0, 50.0] * sequence_length
         load_mode = TrackTableLoadMode.RESET
 
-        task_status, msg = self.track_load_table(sequence_length, reset_point, load_mode)
-        if task_status == TaskStatus.FAILED:
+        result_code, msg = self.track_load_table(sequence_length, reset_point, load_mode)
+        if result_code == ResultCode.FAILED:
             self.logger.debug(
                 "Failed to reset programTrackTable with message: %s",
                 msg,
             )
-            return ResultCode.FAILED, msg
-        return ResultCode.OK, reset_point
+            return (result_code, msg)
+        return (result_code, reset_point)
 
     @last_command_failure_decorator
     def set_h_pol_attenuation(self, value: int) -> Tuple[ResultCode, str]:
@@ -2644,15 +2444,19 @@ class DishManagerComponentManager(TaskExecutorComponentManager):
             return (ResultCode.FAILED, msg)
         return (ResultCode.OK, "Successfully updated Frequency on the B5DC proxy.")
 
-    @check_communicating
     @last_command_failure_decorator
+    @TaskExecutor.task
     def interlock_acknowledge(
-        self, task_callback: Optional[Callable] = None
-    ) -> Tuple[TaskStatus, str]:
+        self,
+        progress_callback: ProgressCallbackType,
+        task_abort_event: threading.Event,
+    ) -> Tuple[ResultCode, str]:
         """Acknowledge the interlock on the DSC."""
-        status, response = self.submit_task(
-            InterlockAckAction(self.logger, self, self.get_action_timeout()).execute,
-            is_cmd_allowed=None,
-            task_callback=task_callback,
+        command_action = InterlockAckAction(
+            self.logger,
+            self,
+            timeout_s=self.get_action_timeout(),
+            progress_callback=progress_callback,
         )
-        return status, response
+        result_code, msg = command_action.execute(task_abort_event)
+        return result_code, msg

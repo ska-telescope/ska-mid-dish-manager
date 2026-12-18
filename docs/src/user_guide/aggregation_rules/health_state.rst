@@ -84,16 +84,16 @@ under which their states will not be considered.
   
    * - `spfConnectionState`
      - `Dish Manager` to/from `SPF controller`
-     - `ignoreSpf` == `True`
+     - `spfControlMode` == `NO_MONITOR_NO_CONTROL`
   
    * - `spfrxConnectionState`
      - `Dish Manager` to/from `SPFRx`
-     - `ignoreSpfrx` == `True`
+     - `spfrxControlMode` == `NO_MONITOR_NO_CONTROL`
 
    * - `b5dcConnectionState`
      - `Dish Manager` to/from `B5dc Proxy`
-     - `ignoreB5dc` == `True` OR If no configured B5dc Proxy TRL is setup to be monitored
+     - `b5dcControlMode` == `NO_MONITOR_NO_CONTROL` OR If no configured B5dc Proxy TRL is setup to be monitored
   
    * - `b5dcServerConnectionState`
      - `B5dc Proxy` to/from `B5dc Server`
-     - `ignoreB5dc` == `True` OR If no configured B5dc Proxy TRL is setup to be monitored
+     - `b5dcControlMode` == `NO_MONITOR_NO_CONTROL` OR If no configured B5dc Proxy TRL is setup to be monitored
