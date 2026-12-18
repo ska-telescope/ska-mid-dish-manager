@@ -9,7 +9,7 @@ import time
 from enum import IntEnum
 from functools import partial
 from threading import Lock
-from typing import Any, Callable, Dict, List, Optional, Tuple, cast
+from typing import Callable, Dict, List, Optional, Tuple, cast
 
 import requests
 import tango
@@ -26,13 +26,13 @@ from ska_mid_dish_dcp_lib.device.b5dc_device_mappings import (
 )
 from ska_tango_base import faults
 from ska_tango_base.executor import TaskAborted, TaskExecutor
-from ska_tango_base.software_bus import AttrSignal, SharingObserver, Signal
 from ska_tango_base.type_hints import ProgressCallbackType
 
 from ska_mid_dish_manager.component_managers.ap_manager_cm import APComponentManager
 from ska_mid_dish_manager.component_managers.b5dc_cm import B5DCComponentManager
 from ska_mid_dish_manager.component_managers.base_component_manager import BaseComponentManager
 from ska_mid_dish_manager.component_managers.component_manager_types import SubComponentManagers
+from ska_mid_dish_manager.component_managers.dm_signals import DMSignals
 from ska_mid_dish_manager.component_managers.ds_cm import DSComponentManager
 from ska_mid_dish_manager.component_managers.spf_cm import SPFComponentManager
 from ska_mid_dish_manager.component_managers.spfrx_cm import SPFRxComponentManager
@@ -100,44 +100,12 @@ from ska_mid_dish_manager.utils.ska_epoch_to_tai import get_current_tai_timestam
 from ska_mid_dish_manager.utils.tango_helpers import TangoDbAccessor
 
 
-class DishManagerComponentManager(SharingObserver, BaseComponentManager):
+class DishManagerComponentManager(DMSignals, BaseComponentManager):
     """A component manager for DishManager.
 
     It watches the component managers of the subservient devices
     (DS, SPF, SPFRX, WMS) to aggregate the state of Dish LMC.
-
-    The connection states of the subservient devices are published on the device's
-    signal bus, through the ``*_connection_state`` signals below, rather than through
-    component state. DishManager creates this component manager when the bus is
-    shared (``ComponentManagerMixin.on_new_shared_bus``), so the signals are named
-    ``._component_manager.<signal>``.
     """
-
-    # Connection states published on the signal bus. Each starts as DISABLED when the
-    # bus is shared with this component manager.
-    spf_connection_state = AttrSignal[CommunicationStatus](
-        initial_value=CommunicationStatus.DISABLED
-    )
-    spfrx_connection_state = AttrSignal[CommunicationStatus](
-        initial_value=CommunicationStatus.DISABLED
-    )
-    ds_connection_state = AttrSignal[CommunicationStatus](
-        initial_value=CommunicationStatus.DISABLED
-    )
-    wms_connection_state = AttrSignal[CommunicationStatus](
-        initial_value=CommunicationStatus.DISABLED
-    )
-    b5dc_connection_state = AttrSignal[CommunicationStatus](
-        initial_value=CommunicationStatus.DISABLED
-    )
-    # connection of the DS manager to the dish structure controller
-    dsc_connection_state = AttrSignal[CommunicationStatus](
-        initial_value=CommunicationStatus.DISABLED
-    )
-    # connection of the B5DC proxy to the B5DC server
-    b5dc_server_connection_state = AttrSignal[CommunicationStatus](
-        initial_value=CommunicationStatus.DISABLED
-    )
 
     def __init__(
         self,
@@ -1099,49 +1067,6 @@ class DishManagerComponentManager(SharingObserver, BaseComponentManager):
         :param connection_state: the new connection state
         """
         self._emit_signal(f"{device.lower()}_connection_state", connection_state)
-
-    def _emit_signal(self, signal: str, value: Any) -> None:
-        """Emit a value for one of this component manager's signals.
-
-        Does nothing while there is no bus: before DishManager shares its bus, after
-        ``cleanup``, or when this component manager is used without a device (unit
-        tests). Setting the Signal descriptor would raise RuntimeError in that case.
-
-        :param signal: name of a Signal declared on this class
-        :param value: the value to emit
-        :raises ValueError: if no Signal with that name is declared on this class
-        """
-        descriptor = getattr(type(self), signal, None)
-        if not isinstance(descriptor, Signal):
-            raise ValueError(f"{type(self).__name__} has no signal named {signal!r}")
-        bus = self._shared_bus
-        if bus is None:
-            return
-        bus.emit(f"{self.observer_prefix}{descriptor.relative_name}", value)
-
-    def _to_communication_status(self, value: Any) -> Optional[CommunicationStatus]:
-        """Convert a connectionState reported by a subservient device to the enum.
-
-        Subservient devices may report the raw integer. A value that is not a
-        CommunicationStatus is logged and replaced by None, so that the attribute
-        reads as invalid instead of the update failing.
-        """
-        if value is None:
-            return None
-        try:
-            return CommunicationStatus(value)
-        except (ValueError, TypeError):
-            self.logger.warning("Ignoring invalid connectionState value: %r", value)
-            return None
-
-    def cleanup(self) -> None:
-        """Detach from the signal bus.
-
-        Called by ``ComponentManagerMixin.delete_device`` (on device deletion and
-        ``Init``) before the bus thread is shut down. Late updates from subservient
-        devices then do not queue up on a bus that will never process them.
-        """
-        self._shared_bus = None
 
     def _evaluate_wind_speed_averages(self, **computed_averages):
         """Evaluate wind speed averages and trigger auto stow if necessary."""
