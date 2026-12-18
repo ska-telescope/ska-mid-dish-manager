@@ -30,6 +30,7 @@ from ska_tango_base.type_hints import DevVarLongStringArrayType, TaskCallbackTyp
 from tango import (
     AttrQuality,
     AttrWriteType,
+    AutoTangoMonitor,
     DevState,
     DevULong,
     DevVarStringArray,
@@ -745,15 +746,28 @@ class DishManager(
                 f"_{reduce(lambda x, y: x + ('_' if y.isupper() else '') + y, attr_name).lower()}"  # noqa: E501
             )
 
-        for comp_state_name, comp_state_value in component_state.items():
-            if comp_state_name == "dishmode":
-                self.logger.debug("Dish mode changed to %s", comp_state_value.name)
-            attribute_name = self._component_state_attr_map.get(comp_state_name, comp_state_name)
-            attribute_variable = change_case(attribute_name)
-            setattr(self, attribute_variable, comp_state_value)
-            self.push_change_event(attribute_name, comp_state_value)
-            self.push_archive_event(attribute_name, comp_state_value)
-            self.push_alarm_event(attribute_name, comp_state_value)
+        # The component manager pushes outside its state lock, so two threads can
+        # call this for the same key and the older value could be published last.
+        # Hold the device monitor for the whole push and read the value inside it:
+        # pushes are then serialised, and the last one always carries the newest
+        # state. The monitor is re-entrant, so command threads that already hold
+        # it (e.g. attribute writes) are not blocked.
+        component_manager = getattr(self, "component_manager", None)
+        with AutoTangoMonitor(self):
+            for comp_state_name, passed_value in component_state.items():
+                comp_state_value = (
+                    component_manager.component_state.get(comp_state_name, passed_value)
+                    if component_manager is not None
+                    else passed_value
+                )
+                attribute_name = self._component_state_attr_map.get(
+                    comp_state_name, comp_state_name
+                )
+                attribute_variable = change_case(attribute_name)
+                setattr(self, attribute_variable, comp_state_value)
+                self.push_change_event(attribute_name, comp_state_value)
+                self.push_archive_event(attribute_name, comp_state_value)
+                self.push_alarm_event(attribute_name, comp_state_value)
 
     def _wind_stow_inform(self, **computed_averages):
         """Updates the device state and status based on wind condition.
