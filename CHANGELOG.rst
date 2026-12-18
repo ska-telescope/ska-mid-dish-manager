@@ -7,6 +7,7 @@ This project adheres to `Semantic Versioning <http://semver.org/>`_.
 
 ## unreleased
 *************
+
 Version 13.0.0
 **************
 - Updated docker-compose deployment to include Meerkat weather related code.
