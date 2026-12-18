@@ -50,6 +50,7 @@ def _connection_state_keys() -> set[str]:
 @pytest.mark.unit
 def test_connection_states_are_not_component_state(component_manager):
     """The connection states are published on the bus, not through component state."""
+    # Check nothing in common with `isdisjoint`
     assert _connection_state_keys().isdisjoint(component_manager.component_state)
 
 
