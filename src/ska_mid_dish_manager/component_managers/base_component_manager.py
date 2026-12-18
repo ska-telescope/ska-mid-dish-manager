@@ -135,15 +135,23 @@ class BaseComponentManager:
 
         :meta public:
         """
-        callback_kwargs = {}
+        changed_keys = []
 
         with self._component_state_lock:
             for key, value in kwargs.items():
                 if self._component_state[key] != value:
                     self._component_state[key] = value
-                    callback_kwargs[key] = value
-            if callback_kwargs:
-                self._push_component_state_update(**callback_kwargs)
+                    changed_keys.append(key)
+
+        # Push outside the lock. The callback ends in push_change_event, which
+        # needs the Tango device monitor. A command thread already holds that
+        # monitor and may be waiting on this lock so pushing under the lock
+        # stalls both threads until the monitor timeout and drops the event.
+        # NOTE: migrating to signal will resolve this lock order issue
+        if changed_keys:
+            self._push_component_state_update(
+                **{key: self._component_state[key] for key in changed_keys}
+            )
 
     def _push_component_state_update(self: BaseComponentManager, **kwargs: Any) -> None:
         if self._component_state_callback is not None:
