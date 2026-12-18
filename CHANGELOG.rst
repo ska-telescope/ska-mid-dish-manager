@@ -7,6 +7,11 @@ This project adheres to `Semantic Versioning <http://semver.org/>`_.
 
 ## unreleased
 *************
+- The connection state attributes (spfConnectionState, spfrxConnectionState, dsConnectionState, wmsConnectionState, b5dcConnectionState, dscConnectionState and b5dcServerConnectionState) are now published through the ska-tango-base signal bus (attribute_from_signal).
+
+  - Change and archive events are now only pushed when the value changes. Repeated updates with the same value no longer push an event.
+  - Events for these attributes are pushed from the signal bus thread, so their order relative to other attributes (e.g. healthState) may differ from before.
+  - An invalid connectionState reported by the DS manager or B5DC proxy is logged and makes dscConnectionState or b5dcServerConnectionState read as ATTR_INVALID.
 
 Version 13.0.0
 **************

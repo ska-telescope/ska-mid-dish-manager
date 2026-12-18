@@ -9,7 +9,7 @@ import time
 from enum import IntEnum
 from functools import partial
 from threading import Lock
-from typing import Callable, Dict, List, Optional, Tuple, cast
+from typing import Any, Callable, Dict, List, Optional, Tuple, cast
 
 import requests
 import tango
@@ -26,6 +26,7 @@ from ska_mid_dish_dcp_lib.device.b5dc_device_mappings import (
 )
 from ska_tango_base import faults
 from ska_tango_base.executor import TaskAborted, TaskExecutor
+from ska_tango_base.software_bus import AttrSignal, SharingObserver, Signal
 from ska_tango_base.type_hints import ProgressCallbackType
 
 from ska_mid_dish_manager.component_managers.ap_manager_cm import APComponentManager
@@ -99,12 +100,44 @@ from ska_mid_dish_manager.utils.ska_epoch_to_tai import get_current_tai_timestam
 from ska_mid_dish_manager.utils.tango_helpers import TangoDbAccessor
 
 
-class DishManagerComponentManager(BaseComponentManager):
+class DishManagerComponentManager(SharingObserver, BaseComponentManager):
     """A component manager for DishManager.
 
     It watches the component managers of the subservient devices
     (DS, SPF, SPFRX, WMS) to aggregate the state of Dish LMC.
+
+    The connection states of the subservient devices are published on the device's
+    signal bus, through the ``*_connection_state`` signals below, rather than through
+    component state. DishManager creates this component manager when the bus is
+    shared (``ComponentManagerMixin.on_new_shared_bus``), so the signals are named
+    ``._component_manager.<signal>``.
     """
+
+    # Connection states published on the signal bus. Each starts as DISABLED when the
+    # bus is shared with this component manager.
+    spf_connection_state = AttrSignal[CommunicationStatus](
+        initial_value=CommunicationStatus.DISABLED
+    )
+    spfrx_connection_state = AttrSignal[CommunicationStatus](
+        initial_value=CommunicationStatus.DISABLED
+    )
+    ds_connection_state = AttrSignal[CommunicationStatus](
+        initial_value=CommunicationStatus.DISABLED
+    )
+    wms_connection_state = AttrSignal[CommunicationStatus](
+        initial_value=CommunicationStatus.DISABLED
+    )
+    b5dc_connection_state = AttrSignal[CommunicationStatus](
+        initial_value=CommunicationStatus.DISABLED
+    )
+    # connection of the DS manager to the dish structure controller
+    dsc_connection_state = AttrSignal[CommunicationStatus](
+        initial_value=CommunicationStatus.DISABLED
+    )
+    # connection of the B5DC proxy to the B5DC server
+    b5dc_server_connection_state = AttrSignal[CommunicationStatus](
+        initial_value=CommunicationStatus.DISABLED
+    )
 
     def __init__(
         self,
@@ -187,11 +220,6 @@ class DishManagerComponentManager(BaseComponentManager):
             b4capabilitystate=CapabilityStates.UNKNOWN,
             b5acapabilitystate=CapabilityStates.UNKNOWN,
             b5bcapabilitystate=CapabilityStates.UNKNOWN,
-            spfconnectionstate=CommunicationStatus.DISABLED,
-            spfrxconnectionstate=CommunicationStatus.DISABLED,
-            dsconnectionstate=CommunicationStatus.DISABLED,
-            wmsconnectionstate=CommunicationStatus.DISABLED,
-            b5dcconnectionstate=CommunicationStatus.DISABLED,
             band0pointingmodelparams=[],
             band1pointingmodelparams=[],
             band2pointingmodelparams=[],
@@ -256,8 +284,6 @@ class DishManagerComponentManager(BaseComponentManager):
             dscerrorstatus="OK",
             dscwarningstatus="OK",
             dscsafetystatus="OK",
-            dscconnectionstate=CommunicationStatus.DISABLED,
-            b5dcserverconnectionstate=CommunicationStatus.DISABLED,
             b1healthstate=SPFHealthState.UNKNOWN,
             b2healthstate=SPFHealthState.UNKNOWN,
             b345healthstate=SPFHealthState.UNKNOWN,
@@ -1067,8 +1093,55 @@ class DishManagerComponentManager(BaseComponentManager):
     def _update_connection_state_attribute(
         self, device: str, connection_state: CommunicationStatus
     ):
-        state_name = f"{device.lower()}connectionstate"
-        self._update_component_state(**{state_name: connection_state})
+        """Publish the connection state of a subservient device on the signal bus.
+
+        :param device: name of the subservient device, e.g. "SPFRX"
+        :param connection_state: the new connection state
+        """
+        self._emit_signal(f"{device.lower()}_connection_state", connection_state)
+
+    def _emit_signal(self, signal: str, value: Any) -> None:
+        """Emit a value for one of this component manager's signals.
+
+        Does nothing while there is no bus: before DishManager shares its bus, after
+        ``cleanup``, or when this component manager is used without a device (unit
+        tests). Setting the Signal descriptor would raise RuntimeError in that case.
+
+        :param signal: name of a Signal declared on this class
+        :param value: the value to emit
+        :raises ValueError: if no Signal with that name is declared on this class
+        """
+        descriptor = getattr(type(self), signal, None)
+        if not isinstance(descriptor, Signal):
+            raise ValueError(f"{type(self).__name__} has no signal named {signal!r}")
+        bus = self._shared_bus
+        if bus is None:
+            return
+        bus.emit(f"{self.observer_prefix}{descriptor.relative_name}", value)
+
+    def _to_communication_status(self, value: Any) -> Optional[CommunicationStatus]:
+        """Convert a connectionState reported by a subservient device to the enum.
+
+        Subservient devices may report the raw integer. A value that is not a
+        CommunicationStatus is logged and replaced by None, so that the attribute
+        reads as invalid instead of the update failing.
+        """
+        if value is None:
+            return None
+        try:
+            return CommunicationStatus(value)
+        except (ValueError, TypeError):
+            self.logger.warning("Ignoring invalid connectionState value: %r", value)
+            return None
+
+    def cleanup(self) -> None:
+        """Detach from the signal bus.
+
+        Called by ``ComponentManagerMixin.delete_device`` (on device deletion and
+        ``Init``) before the bus thread is shut down. Late updates from subservient
+        devices then do not queue up on a bus that will never process them.
+        """
+        self._shared_bus = None
 
     def _evaluate_wind_speed_averages(self, **computed_averages):
         """Evaluate wind speed averages and trigger auto stow if necessary."""
@@ -1415,23 +1488,23 @@ class DishManagerComponentManager(BaseComponentManager):
 
                 self._update_component_state(**{attr_lower: new_value})
 
-        # DS connectionState attribute
+        # dscConnectionState attribute: the DS manager's connection to the controller
         if device == DishDevice.DS and "connectionstate" in kwargs:
-            dscconnectionstate = kwargs["connectionstate"]
+            dscconnectionstate = self._to_communication_status(kwargs["connectionstate"])
             self.logger.debug(
                 "Updating dscconnectionstate with state: %s",
                 dscconnectionstate,
             )
-            self._update_component_state(dscconnectionstate=dscconnectionstate)
+            self._emit_signal("dsc_connection_state", dscconnectionstate)
 
-        # B5dcServerConnectionState attribute
+        # b5dcServerConnectionState attribute: the B5DC proxy's connection to the server
         if device == DishDevice.B5DC and "connectionstate" in kwargs:
-            b5dcserverconnectionstate = kwargs["connectionstate"]
+            b5dcserverconnectionstate = self._to_communication_status(kwargs["connectionstate"])
             self.logger.debug(
                 "Updating b5dcServerConnectionState with state: %s",
                 b5dcserverconnectionstate,
             )
-            self._update_component_state(b5dcserverconnectionstate=b5dcserverconnectionstate)
+            self._emit_signal("b5dc_server_connection_state", b5dcserverconnectionstate)
 
         if "connectionstate" in kwargs:
             self._update_dish_health_state_and_info()
