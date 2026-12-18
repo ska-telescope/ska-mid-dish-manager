@@ -1387,18 +1387,11 @@ class DishManagerComponentManager(DMSignals, BaseComponentManager):
             "vpolrfpowerout",
         }
 
-        enum_attr_mapping = {
-            "trackInterpolationMode": TrackInterpolationMode,
-            "noiseDiodeMode": NoiseDiodeMode,
-        }
         for attr in attrs:
             attr_lower = attr.lower()
 
             if attr_lower in kwargs:
-                new_value = None
                 new_value = cm_state[attr_lower]
-                mapped_enum = enum_attr_mapping.get(attr)
-                new_value = mapped_enum(new_value) if mapped_enum is not None else new_value
                 if (
                     attr_lower not in pointing_related_attrs
                     and attr_lower not in b5dc_related_attrs

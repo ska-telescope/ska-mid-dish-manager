@@ -10,7 +10,12 @@ from ska_control_model import AdminMode, HealthState  # ty: ignore[deprecated]
 from ska_mid_dish_manager.component_managers.device_proxy_factory import DeviceProxyManager
 from ska_mid_dish_manager.component_managers.tango_device_cm import TangoDeviceComponentManager
 from ska_mid_dish_manager.models.constants import SPFRX_DEVICE_PROXY_TIMEOUT_MS
-from ska_mid_dish_manager.models.dish_enums import Band, SPFRxCapabilityStates, SPFRxOperatingMode
+from ska_mid_dish_manager.models.dish_enums import (
+    Band,
+    NoiseDiodeMode,
+    SPFRxCapabilityStates,
+    SPFRxOperatingMode,
+)
 
 
 class MonitorPing(threading.Thread):
@@ -185,6 +190,7 @@ class SPFRxComponentManager(TangoDeviceComponentManager):
             "b5acapabilitystate": SPFRxCapabilityStates,
             "b5bcapabilitystate": SPFRxCapabilityStates,
             "adminmode": AdminMode,
+            "noisediodemode": NoiseDiodeMode,
         }
         for attr, enum_ in enum_conversion.items():
             if attr in kwargs:

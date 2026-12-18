@@ -12,6 +12,7 @@ from ska_mid_dish_manager.models.dish_enums import (
     DSPowerState,
     IndexerPosition,
     PointingState,
+    TrackInterpolationMode,
 )
 
 
@@ -83,6 +84,7 @@ class DSComponentManager(TangoDeviceComponentManager):
             "healthstate": HealthState,
             "pointingstate": PointingState,
             "indexerposition": IndexerPosition,
+            "trackinterpolationmode": TrackInterpolationMode,
         }
         for attr, enum_ in enum_conversion.items():
             if attr in kwargs:
