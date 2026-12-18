@@ -114,7 +114,7 @@ services:
 
   dish-manager:
     platform: linux/amd64
-    image: artefact.skao.int/ska-mid-dish-manager:12.0.1
+    image: artefact.skao.int/ska-mid-dish-manager:13.0.0
     container_name: dish-manager
     network_mode: ${NETWORK_MODE}
     restart: unless-stopped
@@ -137,7 +137,7 @@ services:
 
   dev-pod:
     platform: linux/amd64
-    image: artefact.skao.int/ska-mid-dish-manager:12.0.1
+    image: artefact.skao.int/ska-mid-dish-manager:13.0.0
     container_name: dev-pod
     network_mode: ${NETWORK_MODE}
     restart: unless-stopped
