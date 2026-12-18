@@ -107,12 +107,16 @@ server:
                     - name: "__value"
                       values:
                         - "{{ $.Values.dishmanager.spf.control_mode }}"
-
                 - attribute: "spfrxControlMode"
                   properties:
                     - name: "__value"
                       values:
                         - "{{ $.Values.dishmanager.spfrx.control_mode }}"
+                - attribute: "controlMode"
+                  properties:
+                    - name: "__value"
+                      values:
+                        - "2"
 
   {{- end }}
 depends_on:

@@ -5,7 +5,6 @@ import json
 import logging
 import time
 import typing
-from threading import Event
 from typing import Any, Callable, Optional
 
 from ska_control_model import ResultCode, TaskStatus
@@ -17,7 +16,6 @@ from ska_mid_dish_manager.utils.action_helpers import (
     check_component_state_matches_awaited,
     convert_enums_to_names,
     report_awaited_attributes,
-    report_task_progress,
 )
 
 
@@ -83,7 +81,7 @@ class FannedOutCommand:
         self.executed_cmd_result_code: Optional[ResultCode] = None
         self._status = FannedOutCommandStatus.PENDING
         self._task_finish_reported = False
-        self._progress_callback = progress_callback
+        self.progress_callback = progress_callback or (lambda **kwargs: None)
         self.executed_cmd_response = ""
         self.component_state = component_state
         self.awaited_component_state = awaited_component_state
@@ -136,7 +134,7 @@ class FannedOutCommand:
             f"not fanning out {self.command_name} command"
         )
         self.logger.info(msg, extra=OPERATOR_TAG)
-        report_task_progress(msg, self._progress_callback)
+        self.progress_callback(progress_info=msg)
 
     def execute(self) -> None:
         """Execute the fanned out command."""
@@ -160,15 +158,13 @@ class FannedOutCommand:
 
             # Ignored devices are not sent the command, so only report it when it was dispatched
             if self._status == FannedOutCommandStatus.IN_PROGRESS:
-                report_task_progress(
-                    f"{self.device}.{self.command_name} started", self._progress_callback
-                )
+                self.progress_callback(progress_info=f"{self.device}.{self.command_name} started")
 
             if self.awaited_component_state:
                 awaited_attributes = list(self.awaited_component_state.keys())
                 awaited_values = list(self.awaited_component_state.values())
                 report_awaited_attributes(
-                    self._progress_callback, awaited_attributes, awaited_values, self.device
+                    self.progress_callback, awaited_attributes, awaited_values, self.device
                 )
         except RuntimeError as e:
             self.logger.error(f"FannedOutCommand '{self.command_name}' failed to execute: {e}")
@@ -212,12 +208,8 @@ class FannedOutCommand:
             if self.timeout_s > 0 and time.time() - self.start_time > self.timeout_s:
                 self._set_status(FannedOutCommandStatus.TIMED_OUT)
 
-    def report_progress(self, task_abort_event: Optional[Event] = None) -> None:
-        """Report the progress of fanned out command.
-
-        :param task_abort_event: Event signalling that an abort has been scheduled.
-        :type task_abort_event: Optional[Event]
-        """
+    def report_progress(self, progress_callback) -> None:
+        """Report the progress of fanned out command."""
         current_comp_state = dict(self.component_state)
 
         # Report awaited component state updates
@@ -229,9 +221,8 @@ class FannedOutCommand:
                     if current_value == expected_value:
                         if isinstance(current_value, enum.IntEnum):
                             current_value = current_value.name
-                        report_task_progress(
-                            f"{self.device} {attr_name} changed to {current_value}",
-                            self._progress_callback,
+                        progress_callback(
+                            progress_info=f"{self.device} {attr_name} changed to {current_value}",
                         )
                         self.awaited_update_reports[attr_name] = True
 
@@ -252,15 +243,12 @@ class FannedOutCommand:
                 else ""
             )
             if cmd_response:
-                report_task_progress(
-                    f"{self.device}.{self.command_name} {status_name}: {cmd_response}",
-                    self._progress_callback,
+                progress_callback(
+                    progress_info=f"{self.device}.{self.command_name} "
+                    f"{status_name}: {cmd_response}"
                 )
             else:
-                report_task_progress(
-                    f"{self.device}.{self.command_name} {status_name}",
-                    self._progress_callback,
-                )
+                progress_callback(progress_info=f"{self.device}.{self.command_name} {status_name}")
             self._task_finish_reported = True
 
 
@@ -350,17 +338,16 @@ class FannedOutTangoCommand(FannedOutCommand):
             )
 
     @typing.override
-    def report_progress(self, task_abort_event: Optional[Event] = None) -> None:
+    def report_progress(self, progress_callback) -> None:
         """Refresh the component state, then report the progress of the command.
 
         The refresh is skipped if an abort has been scheduled.
 
-        :param task_abort_event: Event signalling that an abort has been scheduled.
-        :type task_abort_event: Optional[Event]
+        :param progress_callback: Callback to report progress updates.
+        :type progress_callback: Callable[..., None]
         """
-        if task_abort_event is None or not task_abort_event.is_set():
-            self._refresh_state()
-        super().report_progress(task_abort_event)
+        self._refresh_state()
+        super().report_progress(progress_callback)
 
     def _execute_tango_command(self) -> tuple:
         """Fan out the respective command to the subservient devices."""
@@ -437,7 +424,7 @@ class FannedOutTangoLongRunningCommand(FannedOutTangoCommand):
 
         # If the command completed immediately then it won't appear in the LRC attributes. Mark
         # the lrc as complete, the component state check will be used to complete the command.
-        if task_status in [TaskStatus.COMPLETED, TaskStatus.REJECTED, TaskStatus.ABORTED]:
+        if task_status == TaskStatus.COMPLETED:
             self.is_lrc_finished = True
 
         return task_status, msg
@@ -680,7 +667,7 @@ class FannedOutWaitForState(FannedOutCommand):
         self._set_status(FannedOutCommandStatus.IN_PROGRESS)
         self.start_time = time.time()
         report_awaited_attributes(
-            self._progress_callback,
+            self.progress_callback,
             list(self.awaited_component_state.keys()),
             list(self.awaited_component_state.values()),
             self.device,
@@ -716,7 +703,7 @@ class FannedOutWaitForState(FannedOutCommand):
                 f"{awaited_str}, continuing"
             )
             self.logger.warning(msg)
-            report_task_progress(msg, self._progress_callback)
+            self.progress_callback(progress_info=msg)
 
 
 class DishManagerCMMethod(FannedOutCommand):

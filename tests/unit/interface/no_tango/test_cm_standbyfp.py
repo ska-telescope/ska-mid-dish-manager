@@ -1,6 +1,7 @@
 """Tests dish manager component manager setstandbyfp command handler."""
 
-from unittest.mock import MagicMock, Mock, patch
+import threading
+from unittest.mock import MagicMock, call
 
 import pytest
 from ska_control_model import ResultCode, TaskStatus
@@ -12,66 +13,65 @@ from ska_mid_dish_manager.models.dish_enums import (
     DSPowerState,
     SPFOperatingMode,
 )
+from tests.utils import progress_call
 
 
 @pytest.mark.unit
-@patch(
-    "ska_mid_dish_manager.models.dish_mode_model.DishModeModel.is_command_allowed",
-    Mock(return_value=True),
-)
 def test_set_standbyfp_handler(
     component_manager: DishManagerComponentManager,
     callbacks: dict[str, MagicMock],
+    task_abort_event: threading.Event,
 ) -> None:
-    """Verify behaviour of SetStandbyFP command handler.
+    """Verify behaviour of SetStandbyLP command handler.
 
     :param component_manager: the component manager under test
-    :param callbacks: a dictionary of mocks, passed as callbacks to
-        the command tracker under test
+    :param callbacks: a dictionary of mocks
+    :param task_abort_event: the threading event used to signal task abortion
     """
-    component_manager.set_standby_fp_mode(callbacks["task_cb"])
-    # wait a bit for the lrc updates to come through
     component_state_cb = callbacks["comp_state_cb"]
-    component_state_cb.get_queue_values()
+    task_cb = callbacks["task_cb"]
+    ds_cm = component_manager.sub_component_managers["DS"]
+    spf_cm = component_manager.sub_component_managers["SPF"]
 
-    expected_call_kwargs = (
-        {"status": TaskStatus.QUEUED},
-        {"status": TaskStatus.IN_PROGRESS},
+    command_thread = threading.Thread(
+        target=component_manager.set_standby_fp_mode,
+        args=(),
+        kwargs={"task_callback": task_cb, "task_abort_event": task_abort_event},
+        daemon=True,
     )
+    command_thread.start()
 
-    # check that the initial lrc updates come through
-    actual_call_kwargs = callbacks["task_cb"].call_args_list
-    for count, mock_call in enumerate(actual_call_kwargs):
-        _, kwargs = mock_call
-        assert kwargs == expected_call_kwargs[count]
-
-    progress_cb = callbacks["progress_cb"]
-    expected_progress_updates = [
-        "Awaiting DS operatingmode change to STANDBY",
-        "Awaiting DS powerstate change to FULL_POWER",
-        "Awaiting SPF operatingmode change to OPERATE",
-        "Fanned out commands: DS.SetStandbyMode, DS.SetPowerMode, SPF.SetOperateMode",
-        "Awaiting dishmode change to STANDBY_FP",
-    ]
-    progress_updates = progress_cb.get_args_queue()
-    for msg in expected_progress_updates:
-        assert (msg,) in progress_updates
-
-    # check that the component state reports the requested command
-    component_manager.sub_component_managers["DS"]._update_component_state(
+    ds_cm._update_component_state(
         operatingmode=DSOperatingMode.STANDBY, powerstate=DSPowerState.FULL_POWER
     )
-    component_manager.sub_component_managers["SPF"]._update_component_state(
-        operatingmode=SPFOperatingMode.OPERATE
-    )
+    spf_cm._update_component_state(operatingmode=SPFOperatingMode.OPERATE)
+
+    # check that the component state reports the requested command
     component_state_cb.wait_for_value("dishmode", DishMode.STANDBY_FP)
 
-    # wait a bit for the lrc updates to come through
-    component_state_cb.get_queue_values()
-    # check that the final lrc updates come through
-    task_cb = callbacks["task_cb"]
-    task_cb.assert_called_with(
-        status=TaskStatus.COMPLETED,
-        result=(ResultCode.OK, "SetStandbyFPMode completed."),
-    )
-    progress_cb.wait_for_args(("SetStandbyFPMode completed.",))
+    # wait for all the updates to be processed by the command thread
+    command_thread.join(timeout=30)
+    assert not command_thread.is_alive(), "SetStandbyFPMode did not finish in time"
+    # check that the updates come through
+    assert task_cb.call_args_list == [
+        call(status=TaskStatus.IN_PROGRESS),
+        progress_call("SetStandbyFPMode started"),
+        progress_call("DS.SetStandbyMode started"),
+        progress_call("Awaiting DS operatingmode change to STANDBY"),
+        progress_call("DS.SetPowerMode started"),
+        progress_call("Awaiting DS powerstate change to FULL_POWER"),
+        progress_call("SPF.SetOperateMode started"),
+        progress_call("Awaiting SPF operatingmode change to OPERATE"),
+        progress_call(
+            "Fanned out commands: DS.SetStandbyMode, DS.SetPowerMode, SPF.SetOperateMode"
+        ),
+        progress_call("Awaiting dishmode change to STANDBY_FP"),
+        progress_call("DS operatingmode changed to STANDBY"),
+        progress_call("DS.SetStandbyMode completed"),
+        progress_call("DS powerstate changed to FULL_POWER"),
+        progress_call("DS.SetPowerMode completed"),
+        progress_call("SPF operatingmode changed to OPERATE"),
+        progress_call("SPF.SetOperateMode completed"),
+        progress_call("SetStandbyFPMode completed."),
+        call(status=TaskStatus.COMPLETED, result=(ResultCode.OK, "SetStandbyFPMode completed.")),
+    ]

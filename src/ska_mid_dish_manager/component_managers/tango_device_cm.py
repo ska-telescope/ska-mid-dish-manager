@@ -8,13 +8,14 @@ from typing import Any, Callable, Optional, Tuple
 import numpy as np
 import tango
 from ska_control_model import CommunicationStatus, TaskStatus
-from ska_tango_base.base import BaseComponentManager
+from ska_control_model.future import ControlMode
+from ska_tango_base import faults
 from tango import DeviceAttribute
 
+from ska_mid_dish_manager.component_managers.base_component_manager import BaseComponentManager
 from ska_mid_dish_manager.component_managers.device_monitor import TangoDeviceMonitor
 from ska_mid_dish_manager.component_managers.device_proxy_factory import DeviceProxyManager
 from ska_mid_dish_manager.models.constants import LOGGED_ARG_MAX_LENGTH, OPERATOR_TAG
-from ska_mid_dish_manager.utils.decorators import check_communicating
 
 
 class TangoDeviceComponentManager(BaseComponentManager):
@@ -31,6 +32,7 @@ class TangoDeviceComponentManager(BaseComponentManager):
         quality_state_callback: Any = None,
         tango_error_callback: Any = None,
         quality_monitored_attributes: Tuple[str, ...] = (),
+        check_component_controlled: Optional[Callable] = None,
         **kwargs: Any,
     ):
         self._quality_state_callback = quality_state_callback
@@ -43,6 +45,10 @@ class TangoDeviceComponentManager(BaseComponentManager):
         )
         self._active_attr_event_subscriptions: set[str] = set()
         self.logger = logger
+        # control mode DishManager applies to this sub-device (spf/spfrx/b5dcControlMode);
+        # kept in sync by the DishManager component manager's set_<x>_control_mode methods
+        self.configured_control_mode = ControlMode.MONITOR_AND_CONTROL
+        self._check_component_controlled = check_component_controlled
         self._dp_factory_signal: Event = Event()
         self._event_consumer_thread: Optional[Thread] = None
         self._event_consumer_abort_event: Optional[Event] = None
@@ -364,14 +370,51 @@ class TangoDeviceComponentManager(BaseComponentManager):
         reply = reply or f"{command_name} successfully executed"
         return TaskStatus.IN_PROGRESS, reply
 
-    @check_communicating
+    def _is_dish_manager_controlled(self) -> bool:
+        """Return whether DishManager's own controlMode allows control."""
+        if self._check_component_controlled:
+            try:
+                self._check_component_controlled()
+            except faults.StateModelError:
+                return False
+        return True
+
+    def _is_sub_device_controlled(self) -> bool:
+        """Return whether DishManager is configured to control this sub-device."""
+        return self.configured_control_mode == ControlMode.MONITOR_AND_CONTROL
+
+    def control_allowed(self) -> None:
+        """Check that DishManager may control this sub-device.
+
+        Both DishManager's controlMode and the control mode configured for this
+        sub-device (spfControlMode, spfrxControlMode or b5dcControlMode) must be
+        MONITOR_AND_CONTROL.
+
+        :raises faults.StateModelError: If either control mode does not allow control.
+        """
+        if not self._is_dish_manager_controlled():
+            raise faults.StateModelError("DishManager control is disabled")
+
+        if not self._is_sub_device_controlled():
+            raise faults.StateModelError(
+                f"DishManager is configured to not allow control on {self._tango_device_fqdn}: "
+                f"sub-component control mode is {self.configured_control_mode.name}"
+            )
+
     def execute_command(
         self, command_name: str, command_arg: Any, truncate_arg_in_logs: bool = False
     ) -> Tuple[TaskStatus, Any]:
         """Check the connection and execute the command on the Tango device.
 
+        The command is not sent, and FAILED is returned, if ``control_allowed()`` fails.
         Set `truncate_arg_in_logs` for commands whose argument is too large to log in full.
         """
+        try:
+            self.control_allowed()
+        except faults.StateModelError as err:
+            self.logger.error(str(err))
+            return TaskStatus.FAILED, str(err)
+
         arg_preview = command_arg
         if truncate_arg_in_logs:
             arg_preview = str(command_arg)
@@ -384,28 +427,37 @@ class TangoDeviceComponentManager(BaseComponentManager):
             arg_preview,
         )
         reply = None
-        device_proxy = self._device_proxy_factory(self._tango_device_fqdn)
 
-        with tango.EnsureOmniThread():
-            try:
+        try:
+            device_proxy = self._device_proxy_factory(self._tango_device_fqdn)
+            with tango.EnsureOmniThread():
                 reply = device_proxy.command_inout(command_name, command_arg)
-            except tango.DevFailed as err:
-                err_description = "".join([str(arg.desc) for arg in err.args])
-                self.logger.error(
-                    "Encountered an error executing [%s] with arg [%s] on [%s]: %s",
-                    command_name,
-                    arg_preview,
-                    self._tango_device_fqdn,
-                    err_description,
-                )
-                return TaskStatus.FAILED, err_description
+        except tango.DevFailed as err:
+            err_description = "".join([str(arg.desc) for arg in err.args])
+            self.logger.error(
+                "Encountered an error executing [%s] with arg [%s] on [%s]: %s",
+                command_name,
+                arg_preview,
+                self._tango_device_fqdn,
+                err_description,
+            )
+            return TaskStatus.FAILED, err_description
+        except RuntimeError as err:
+            err_description = str(err)
+            self.logger.error(
+                "Encountered an error executing [%s] with arg [%s] on [%s]: %s",
+                command_name,
+                arg_preview,
+                self._tango_device_fqdn,
+                err_description,
+            )
+            return TaskStatus.FAILED, err_description
 
         if not isinstance(reply, (list, tuple)):
             reply = reply or f"{command_name} successfully executed"
             return TaskStatus.IN_PROGRESS, reply
         return self._interpret_command_reply(command_name, reply)
 
-    @check_communicating
     def read_attribute_value(self, attribute_name: str, log_read: bool = True) -> Any:
         """Check the connection and read an attribute."""
         if log_read:
@@ -414,55 +466,60 @@ class TangoDeviceComponentManager(BaseComponentManager):
                 attribute_name,
                 self._tango_device_fqdn,
             )
-        device_proxy = self._device_proxy_factory(self._tango_device_fqdn)
-        with tango.EnsureOmniThread():
-            try:
+        try:
+            device_proxy = self._device_proxy_factory(self._tango_device_fqdn)
+            with tango.EnsureOmniThread():
                 device_attribute: DeviceAttribute = device_proxy.read_attribute(attribute_name)
-                result = device_attribute.value  # ty: ignore[unresolved-attribute]
-            except tango.DevFailed:
-                self.logger.exception(
-                    "Could not read attribute [%s] on [%s]",
-                    attribute_name,
-                    self._tango_device_fqdn,
-                )
-                raise
-            if log_read:
-                self.logger.debug(
-                    "Result of reading [%s] on [%s] is [%s]",
-                    attribute_name,
-                    self._tango_device_fqdn,
-                    result,
-                )
-            return result
+            result = device_attribute.value  # ty: ignore[unresolved-attribute]
+        except (tango.DevFailed, RuntimeError):
+            self.logger.exception(
+                "Could not read attribute [%s] on [%s]",
+                attribute_name,
+                self._tango_device_fqdn,
+            )
+            raise
+        if log_read:
+            self.logger.debug(
+                "Result of reading [%s] on [%s] is [%s]",
+                attribute_name,
+                self._tango_device_fqdn,
+                result,
+            )
+        return result
 
-    @check_communicating
     def write_attribute_value(self, attribute_name: str, attribute_value: Any) -> None:
-        """Write the attribute value."""
+        """Check the connection and write an attribute.
+
+        Raises:
+            faults.StateModelError: If ``control_allowed()`` fails
+            tango.DevFailed: If there is an error writing the attribute.
+            RuntimeError: If there is a connection interruption creating a device proxy.
+
+        """
+        try:
+            self.control_allowed()
+        except faults.StateModelError as err:
+            self.logger.error(str(err))
+            raise
+
         self.logger.debug(
             "About to write attribute [%s] on device [%s]",
             attribute_name,
             self._tango_device_fqdn,
         )
-        device_proxy = self._device_proxy_factory(self._tango_device_fqdn)
-        with tango.EnsureOmniThread():
-            result = None
-            try:
-                result = device_proxy.write_attribute(attribute_name, attribute_value)
-            except tango.DevFailed:
-                self.logger.exception(
-                    "Could not write to attribute [%s] with [%s] on [%s]",
-                    attribute_name,
-                    attribute_value,
-                    self._tango_device_fqdn,
-                )
-                raise
-            self.logger.debug(
-                "Result of writing [%s] on [%s] is [%s]",
+
+        try:
+            device_proxy = self._device_proxy_factory(self._tango_device_fqdn)
+            with tango.EnsureOmniThread():
+                device_proxy.write_attribute(attribute_name, attribute_value)
+        except (tango.DevFailed, RuntimeError):
+            self.logger.exception(
+                "Could not write to attribute [%s] with [%s] on [%s]",
                 attribute_name,
+                attribute_value,
                 self._tango_device_fqdn,
-                result,
             )
-            return result
+            raise
 
     def start_communicating(self) -> None:
         """Establish communication with the device."""

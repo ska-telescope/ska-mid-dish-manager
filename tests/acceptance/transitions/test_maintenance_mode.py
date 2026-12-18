@@ -34,7 +34,7 @@ def test_maintenance_mode_cmd(
     dsc_auth_event_store = event_store_class()
     spf_event_store = event_store_class()
     spfrx_event_store = event_store_class()
-    status_event_store = event_store_class()
+    progress_event_store = event_store_class()
 
     subscriptions = {}
     subscriptions.update(setup_subscriptions(spf_device_proxy, {"operatingMode": spf_event_store}))
@@ -47,7 +47,7 @@ def test_maintenance_mode_cmd(
     }
     dm_attr_cb_mapping = {
         "dishMode": mode_event_store,
-        "Status": status_event_store,
+        "lrcExecuting": progress_event_store,
     }
     subscriptions.update(setup_subscriptions(ds_device_proxy, ds_attr_cb_mapping))
     subscriptions.update(setup_subscriptions(dish_manager_proxy, dm_attr_cb_mapping))
@@ -70,7 +70,7 @@ def test_maintenance_mode_cmd(
             "Awaiting SPF operatingmode change to MAINTENANCE",
             "SetMaintenanceMode completed",
         ]
-        events = status_event_store.get_queue_events()
+        events = progress_event_store.get_queue_events()
         events_string = "".join([str(event.attr_value.value) for event in events])
         # Check that all the expected progress messages appeared
         for message in expected_progress_updates:
@@ -92,7 +92,7 @@ def test_maintenance_mode_cmd(
             "Awaiting dishmode change to STOW",
             "SetMaintenanceMode completed",
         ]
-        events = status_event_store.get_queue_events()
+        events = progress_event_store.get_queue_events()
         events_string = "".join([str(event.attr_value.value) for event in events])
         # Check that all the expected progress messages appeared
         for message in expected_progress_updates:

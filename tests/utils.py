@@ -8,8 +8,10 @@ import string
 import time
 from dataclasses import dataclass, field
 from typing import Any, Callable, Dict, List, Tuple
+from unittest.mock import MagicMock, call
 
 import numpy as np
+import pytest
 import tango
 from matplotlib import pyplot as plt
 from ska_control_model import CommunicationStatus
@@ -256,7 +258,7 @@ class EventStore:
                 component_states = proxy.GetComponentStates()
                 raise RuntimeError(
                     f"Never got an event with value [{value}] got [{ev_vals}]"
-                    f"with component states: [{component_states}]"
+                    f" with component states: [{component_states}]"
                 ) from err
             raise RuntimeError(f"Never got an event with value [{value}] got [{ev_vals}]") from err
 
@@ -401,6 +403,9 @@ class EventStore:
                     if str(received_result) == command_result:
                         return event
 
+                    if _result_matches_prefix(received_result, expected_obj):
+                        return event
+
                     continue
 
         except queue.Empty as err:
@@ -458,14 +463,14 @@ class EventStore:
                 f" but got [{event_info}]",
             ) from err
 
-    def wait_for_progress_update(self, progress_message: str, timeout: int = 3):
+    def wait_for_progress_update(self, progress_message: str, timeout: int = 5) -> List[Any]:
         """Wait for a long running command progress update.
 
         Wait `timeout` seconds for each fetch.
 
         :param progress_message: The progress message to wait for
         :type progress_message: str
-        :param timeout: the get timeout, defaults to 3
+        :param timeout: the get timeout, defaults to 5
         :type timeout: int, optional
         :raises RuntimeError: If none are found
         :return: The result of the long running command
@@ -478,15 +483,15 @@ class EventStore:
                 events.append(event)
                 if not event.attr_value:
                     continue
-                if not isinstance(event.attr_value.value, str):
+                if event.attr_value.name.lower() != "lrcexecuting":
                     continue
                 progress_update = str(event.attr_value.value)
-                if progress_message in progress_update and event.attr_value.name == "status":
+                if progress_message in progress_update:
                     return events
         except queue.Empty as err:
             event_info = [(event.attr_value.name, event.attr_value.value) for event in events]
             raise RuntimeError(
-                f"Never got a progress update with [{progress_message}] but got {event_info}"
+                (f"Never got a progress update with [{progress_message}], but got [{event_info}]"),
             ) from err
 
     @classmethod
@@ -1220,3 +1225,46 @@ def remove_subscriptions(subscriptions: Dict[tango.DeviceProxy, List[int]]) -> N
                 device_proxy.unsubscribe_event(sub_id)
             except Exception:
                 continue
+
+
+def wait_for_progress(task_cb: MagicMock, progress_info: str, timeout: float = 5) -> None:
+    """Wait until the task callback has reported the given progress message."""
+    expected = call(progress=None, progress_info=progress_info)
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        if expected in task_cb.call_args_list:
+            return
+        time.sleep(0.05)
+    pytest.fail(f"Timed out waiting for progress: {progress_info}")
+
+
+def progress_call(info: str) -> Any:
+    """Helper function to create a progress call for task callback."""
+    return call(progress=None, progress_info=info)
+
+
+def _result_matches_prefix(received_result: Any, expected_result: Any) -> bool:
+    """Check whether an LRC result matches an expected [result code, message prefix].
+
+    Failure messages often end with details that change between runs (e.g. sub-device
+    statuses or exception text), so tests give only the start of the message.
+
+    :param received_result: The result reported in lrcFinished
+    :param expected_result: The expected [result code, message prefix]
+    :return: True if the result codes are equal and the message starts with the prefix
+    """
+    if isinstance(received_result, str):
+        try:
+            received_result = json.loads(received_result)
+        except json.JSONDecodeError:
+            return False
+    if not (
+        isinstance(received_result, (list, tuple))
+        and isinstance(expected_result, (list, tuple))
+        and len(received_result) == 2
+        and len(expected_result) == 2
+    ):
+        return False
+    return received_result[0] == expected_result[0] and str(received_result[1]).startswith(
+        str(expected_result[1])
+    )

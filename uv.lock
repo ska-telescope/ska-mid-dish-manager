@@ -675,15 +675,6 @@ wheels = [
 ]
 
 [[package]]
-name = "networkx"
-version = "2.8.8"
-source = { registry = "https://pypi.org/simple/" }
-sdist = { url = "https://files.pythonhosted.org/packages/cd/16/c44e8550012735b8f21b3df7f39e8ba5a987fb764ac017ad5f3589735889/networkx-2.8.8.tar.gz", hash = "sha256:230d388117af870fce5647a3c52401fcf753e94720e6ea6b4197a5355648885e", size = 1960828, upload-time = "2022-11-01T20:31:52.02Z" }
-wheels = [
-    { url = "https://files.pythonhosted.org/packages/42/31/d2f89f1ae42718f8c8a9e440ebe38d7d5fe1e0d9eb9178ce779e365b3ab0/networkx-2.8.8-py3-none-any.whl", hash = "sha256:e435dfa75b1d7195c7b8378c3859f0445cd88c6b0375c181ed66823a9ceb7524", size = 2025192, upload-time = "2022-11-01T20:31:49.035Z" },
-]
-
-[[package]]
 name = "nodeenv"
 version = "1.11.0"
 source = { registry = "https://pypi.org/simple/" }
@@ -1241,18 +1232,18 @@ dependencies = [
     { name = "pytango" },
     { name = "transitions" },
 ]
-sdist = { url = "https://artefact.skao.int/repository/pypi-internal/packages/ska-control-model/1.4.0/ska_control_model-1.4.0.tar.gz", hash = "sha256:7861468837359e315d7797d03d3438fff9fa775bdc88216b7dcf68b4c7c34c61" }
+sdist = { url = "https://artefact.skao.int/repository/pypi-internal/packages/ska-control-model/1.4.0/ska_control_model-1.4.0.tar.gz", hash = "sha256:7861468837359e315d7797d03d3438fff9fa775bdc88216b7dcf68b4c7c34c61", size = 0, upload-time = "2026-09-15T13:35:34.305Z" }
 wheels = [
-    { url = "https://artefact.skao.int/repository/pypi-internal/packages/ska-control-model/1.4.0/ska_control_model-1.4.0-py3-none-any.whl", hash = "sha256:8d3e6f119a20f0d33446cdf7278c9875c6d5c61407556354e028b9fffec1fa5a" },
+    { url = "https://artefact.skao.int/repository/pypi-internal/packages/ska-control-model/1.4.0/ska_control_model-1.4.0-py3-none-any.whl", hash = "sha256:8d3e6f119a20f0d33446cdf7278c9875c6d5c61407556354e028b9fffec1fa5a", size = 0, upload-time = "2026-09-15T13:35:34.447Z" },
 ]
 
 [[package]]
 name = "ska-mid-dish-dcp-lib"
 version = "0.0.9"
 source = { registry = "https://artefact.skao.int/repository/pypi-internal/simple" }
-sdist = { url = "https://artefact.skao.int/repository/pypi-internal/packages/ska-mid-dish-dcp-lib/0.0.9/ska_mid_dish_dcp_lib-0.0.9.tar.gz", hash = "sha256:7f4787ff30d9067422c9d3ce19e67a28a58e7f96cd5c948a3113d0bd3b6d258f" }
+sdist = { url = "https://artefact.skao.int/repository/pypi-internal/packages/ska-mid-dish-dcp-lib/0.0.9/ska_mid_dish_dcp_lib-0.0.9.tar.gz", hash = "sha256:7f4787ff30d9067422c9d3ce19e67a28a58e7f96cd5c948a3113d0bd3b6d258f", size = 20561, upload-time = "2026-07-08T13:43:14.82Z" }
 wheels = [
-    { url = "https://artefact.skao.int/repository/pypi-internal/packages/ska-mid-dish-dcp-lib/0.0.9/ska_mid_dish_dcp_lib-0.0.9-py3-none-any.whl", hash = "sha256:29c2dd860133f1048f68bfa8b9fc1d90688b261697c293c14b4f4e8a3bfd6b60" },
+    { url = "https://artefact.skao.int/repository/pypi-internal/packages/ska-mid-dish-dcp-lib/0.0.9/ska_mid_dish_dcp_lib-0.0.9-py3-none-any.whl", hash = "sha256:29c2dd860133f1048f68bfa8b9fc1d90688b261697c293c14b4f4e8a3bfd6b60", size = 25173, upload-time = "2026-07-08T13:43:14.384Z" },
 ]
 
 [[package]]
@@ -1262,7 +1253,6 @@ source = { editable = "." }
 default-groups = ["dev", "docs"]
 dependencies = [
     { name = "astropy" },
-    { name = "networkx" },
     { name = "numpy" },
     { name = "pytango" },
     { name = "requests" },
@@ -1315,7 +1305,6 @@ docs = [
 [package.metadata]
 requires-dist = [
     { name = "astropy", specifier = ">=6.0.1" },
-    { name = "networkx", specifier = ">=2.6.3,<3.0.0" },
     { name = "numpy", specifier = ">=2.3" },
     { name = "pytango", specifier = ">=10.3.1,<11.0.0" },
     { name = "requests", specifier = ">=2.34.2,<3.0.0" },
@@ -1323,7 +1312,7 @@ requires-dist = [
     { name = "ska-control-model", specifier = ">=1.4.0" },
     { name = "ska-mid-dish-dcp-lib", specifier = ">=0.0.9,<0.0.10" },
     { name = "ska-ser-logging", specifier = ">=0.4.1" },
-    { name = "ska-tango-base", specifier = "==1.7.0" },
+    { name = "ska-tango-base", specifier = "==1.8.0" },
     { name = "typing-extensions", specifier = ">=4.3.0" },
 ]
 
@@ -1369,9 +1358,9 @@ docs = [
 name = "ska-ser-logging"
 version = "0.4.3.post0"
 source = { registry = "https://artefact.skao.int/repository/pypi-internal/simple" }
-sdist = { url = "https://artefact.skao.int/repository/pypi-internal/packages/ska-ser-logging/0.4.3.post0/ska_ser_logging-0.4.3.post0.tar.gz", hash = "sha256:bdd0c68dd855c6a916005765fb1956d47e0ff8d1d97289fe4de1e27d9a20b0ba" }
+sdist = { url = "https://artefact.skao.int/repository/pypi-internal/packages/ska-ser-logging/0.4.3.post0/ska_ser_logging-0.4.3.post0.tar.gz", hash = "sha256:bdd0c68dd855c6a916005765fb1956d47e0ff8d1d97289fe4de1e27d9a20b0ba", size = 0, upload-time = "2026-07-08T14:30:07.232Z" }
 wheels = [
-    { url = "https://artefact.skao.int/repository/pypi-internal/packages/ska-ser-logging/0.4.3.post0/ska_ser_logging-0.4.3.post0-py3-none-any.whl", hash = "sha256:f431db276655c847a9e75d1f9b04bd4f7e8d8b2e92cda0556d8c1eb517e4847f" },
+    { url = "https://artefact.skao.int/repository/pypi-internal/packages/ska-ser-logging/0.4.3.post0/ska_ser_logging-0.4.3.post0-py3-none-any.whl", hash = "sha256:f431db276655c847a9e75d1f9b04bd4f7e8d8b2e92cda0556d8c1eb517e4847f", size = 0, upload-time = "2026-07-08T14:30:06.791Z" },
 ]
 
 [[package]]
@@ -1382,14 +1371,14 @@ dependencies = [
     { name = "sphinx" },
     { name = "sphinx-rtd-theme" },
 ]
-sdist = { url = "https://artefact.skao.int/repository/pypi-internal/packages/ska-ser-sphinx-theme/0.2.1/ska_ser_sphinx_theme-0.2.1.tar.gz", hash = "sha256:7a9eb46b00ce5fbc04ac8e7de563d5133ab61cda8717997f4d604767e98d2c4f" }
+sdist = { url = "https://artefact.skao.int/repository/pypi-internal/packages/ska-ser-sphinx-theme/0.2.1/ska_ser_sphinx_theme-0.2.1.tar.gz", hash = "sha256:7a9eb46b00ce5fbc04ac8e7de563d5133ab61cda8717997f4d604767e98d2c4f", size = 0, upload-time = "2026-07-08T14:34:11.016Z" }
 wheels = [
-    { url = "https://artefact.skao.int/repository/pypi-internal/packages/ska-ser-sphinx-theme/0.2.1/ska_ser_sphinx_theme-0.2.1-py3-none-any.whl", hash = "sha256:70fd0ab1678b0bad28bb7f9600a0f8d08a072b0d1179771cde06dac2f8992df8" },
+    { url = "https://artefact.skao.int/repository/pypi-internal/packages/ska-ser-sphinx-theme/0.2.1/ska_ser_sphinx_theme-0.2.1-py3-none-any.whl", hash = "sha256:70fd0ab1678b0bad28bb7f9600a0f8d08a072b0d1179771cde06dac2f8992df8", size = 0, upload-time = "2026-07-08T14:34:10.54Z" },
 ]
 
 [[package]]
 name = "ska-tango-base"
-version = "1.7.0"
+version = "1.8.0"
 source = { registry = "https://artefact.skao.int/repository/pypi-internal/simple" }
 dependencies = [
     { name = "debugpy" },
@@ -1400,9 +1389,9 @@ dependencies = [
     { name = "ska-ser-logging" },
     { name = "transitions" },
 ]
-sdist = { url = "https://artefact.skao.int/repository/pypi-internal/packages/ska-tango-base/1.7.0/ska_tango_base-1.7.0.tar.gz", hash = "sha256:1446539b8537857ada3a096f05dc4eb3fd94f8ea7130a7b6ca2ca1314f40937a" }
+sdist = { url = "https://artefact.skao.int/repository/pypi-internal/packages/ska-tango-base/1.8.0/ska_tango_base-1.8.0.tar.gz", hash = "sha256:c5a7920890c2dda008c735807d242de2b8f39af9cea52b291b1c8705babdddde", size = 177244, upload-time = "2026-11-30T13:33:29.736Z" }
 wheels = [
-    { url = "https://artefact.skao.int/repository/pypi-internal/packages/ska-tango-base/1.7.0/ska_tango_base-1.7.0-py3-none-any.whl", hash = "sha256:71564dd2a5c5de8c96217cd2f5442d21084fa12918b2e3e83b44f2159ff041b8" },
+    { url = "https://artefact.skao.int/repository/pypi-internal/packages/ska-tango-base/1.8.0/ska_tango_base-1.8.0-py3-none-any.whl", hash = "sha256:3c0505e33c7dac821cc5df0b89980f86d96f5ffbbe1ebe866302f3d76b3c36e5", size = 216780, upload-time = "2026-11-30T13:33:29.371Z" },
 ]
 
 [[package]]
@@ -1413,9 +1402,9 @@ dependencies = [
     { name = "pytango" },
     { name = "tomli" },
 ]
-sdist = { url = "https://artefact.skao.int/repository/pypi-internal/packages/ska-tango-difdoc/0.5.0/ska_tango_difdoc-0.5.0.tar.gz", hash = "sha256:c1438a120dba630438bbb1a6f450384bd80895a061b8e56f573b70431d05d463" }
+sdist = { url = "https://artefact.skao.int/repository/pypi-internal/packages/ska-tango-difdoc/0.5.0/ska_tango_difdoc-0.5.0.tar.gz", hash = "sha256:c1438a120dba630438bbb1a6f450384bd80895a061b8e56f573b70431d05d463", size = 0, upload-time = "2026-07-08T14:38:57.767Z" }
 wheels = [
-    { url = "https://artefact.skao.int/repository/pypi-internal/packages/ska-tango-difdoc/0.5.0/ska_tango_difdoc-0.5.0-py3-none-any.whl", hash = "sha256:08f5aa5aae6888288e450671e2c817a013705880e0ecaa3de0d402c465dde635" },
+    { url = "https://artefact.skao.int/repository/pypi-internal/packages/ska-tango-difdoc/0.5.0/ska_tango_difdoc-0.5.0-py3-none-any.whl", hash = "sha256:08f5aa5aae6888288e450671e2c817a013705880e0ecaa3de0d402c465dde635", size = 0, upload-time = "2026-07-08T14:38:57.261Z" },
 ]
 
 [[package]]

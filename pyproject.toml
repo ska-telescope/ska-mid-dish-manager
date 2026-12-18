@@ -19,8 +19,7 @@ dependencies = [
     "numpy>=2.3",
     "ska-control-model>=1.4.0",
     "ska-ser-logging>=0.4.1",
-    "ska-tango-base==1.7.0",
-    "networkx>=2.6.3,<3.0.0",
+    "ska-tango-base==1.8.0",
     "rule-engine==3.5.0",
     "astropy>=6.0.1",
     "typing-extensions>=4.3.0",
@@ -98,8 +97,8 @@ markers = [
     "stress",
     "track_patterns",
     "movement",
-    "acceptance_incl_b5dc",
-    "acceptance_mk_lmc_wms_wind_stow",
+    "b5dc",
+    "wind_stow",
     "excl_test_against_ap_manager",
 ]
 log_cli = true  # show logs if test fails

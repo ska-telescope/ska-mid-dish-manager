@@ -74,4 +74,3 @@ dependencies:
   version: 0.3.2
   repository: https://artefact.skao.int/repository/helm-internal
   condition: ska-mid-meerkat-ap-simulator.enabled
-

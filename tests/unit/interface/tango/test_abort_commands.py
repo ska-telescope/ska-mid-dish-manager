@@ -20,41 +20,85 @@ from ska_mid_dish_manager.utils.ska_epoch_to_tai import get_current_tai_timestam
 
 @pytest.mark.unit
 @pytest.mark.forked
-def test_abort_commands_raises_deprecation_warning(dish_manager_resources):
-    device_proxy, _ = dish_manager_resources
-    with pytest.warns(DeprecationWarning) as record:
-        device_proxy.AbortCommands()
+def test_abort_only_cancels_lrc(dish_manager_resources, event_store_class):
+    device_proxy, dish_manager_cm = dish_manager_resources
+    dish_manager_cm._update_component_state(dishmode=DishMode.STANDBY_LP)
+    ds_cm = dish_manager_cm.sub_component_managers["DS"]
 
-    warning_msg = (
-        "'AbortCommands' is deprecated and will be removed in the next major "
-        "release. The client should call the tracked 'Abort' long running "
-        "command instead."
+    lrc_queue_event_store = event_store_class()
+    lrc_finished_event_store = event_store_class()
+    lrc_executing_event_store = event_store_class()
+
+    device_proxy.subscribe_event(
+        "lrcQueue",
+        tango.EventType.CHANGE_EVENT,
+        lrc_queue_event_store,
     )
-    assert str(record[0].message) == warning_msg
+    lrc_queue_event_store.clear_queue()
+
+    device_proxy.subscribe_event(
+        "lrcExecuting",
+        tango.EventType.CHANGE_EVENT,
+        lrc_executing_event_store,
+    )
+    lrc_executing_event_store.clear_queue()
+
+    device_proxy.subscribe_event(
+        "lrcFinished",
+        tango.EventType.CHANGE_EVENT,
+        lrc_finished_event_store,
+    )
+    lrc_finished_event_store.clear_queue()
+
+    # issue some commands accepted from LP mode
+    device_proxy.SetStandbyFPMode()
+    device_proxy.SetStandbyLPMode()
+    device_proxy.ConfigureBand1(True)
+
+    # check that 3 commands were queued in the LRC
+    assert lrc_queue_event_store.wait_for_n_events(3)
+
+    # check that 1 command is currently executing in the LRC
+    assert lrc_executing_event_store.wait_for_n_events(1)
+
+    [[result_code], [uid]] = device_proxy.Abort()
+    assert result_code == ResultCode.STARTED
+    assert not dish_manager_cm.abort_sequence_in_progress
+    lrc_finished_event_store.wait_for_finished_command_result(
+        uid, '[0, "Abort completed OK"]', timeout=5
+    )
+    # check that the LRC is no longer executing any commands
+    assert lrc_executing_event_store.wait_for_value(())
+    assert lrc_queue_event_store.wait_for_value(())
+
+    # Abort is not AbortScan: no TrackStop or track table reset was sent to DS
+    ds_commands = [call.args[0] for call in ds_cm.execute_command.call_args_list]
+    assert "TrackStop" not in ds_commands
+    assert "TrackLoadTable" not in ds_commands
 
 
 @pytest.mark.unit
 @pytest.mark.forked
-def test_only_one_abort_runs_at_a_time(dish_manager_resources):
+def test_only_one_abortscan_runs_at_a_time(dish_manager_resources):
     device_proxy, dish_manager_cm = dish_manager_resources
     ds_cm = dish_manager_cm.sub_component_managers["DS"]
     # update the execute_command mock to return IN_PROGRESS and a timestamp
     ds_cm.execute_command = Mock(return_value=(TaskStatus.IN_PROGRESS, 1234567890.0))
 
-    [[result_code], [_]] = device_proxy.Abort()
+    [[result_code], [_]] = device_proxy.AbortScan()
     assert result_code == ResultCode.STARTED
 
     # check that second abort trigger is rejected
-    [[result_code], [_]] = device_proxy.Abort()
+    [[result_code], [_]] = device_proxy.AbortScan()
     assert result_code == ResultCode.REJECTED
 
 
 @pytest.mark.unit
 @pytest.mark.forked
-def test_abort_does_not_run_full_sequence_in_maintenance_dishmode(
+def test_abortscan_does_not_run_full_sequence_in_maintenance_dishmode(
     caplog, dish_manager_resources, event_store_class
 ):
-    """Verify Abort is rejected when DishMode is MAINTENANCE."""
+    """Verify AbortScan is rejected when DishMode is MAINTENANCE."""
     device_proxy, dish_manager_cm = dish_manager_resources
     caplog.set_level(logging.DEBUG, logger=dish_manager_cm.logger.name)
 
@@ -70,10 +114,10 @@ def test_abort_does_not_run_full_sequence_in_maintenance_dishmode(
     dish_mode_event_store.wait_for_value(DishMode.MAINTENANCE)
     assert device_proxy.dishMode == DishMode.MAINTENANCE
 
-    [[result_code], [_]] = device_proxy.Abort()
+    [[result_code], [_]] = device_proxy.AbortScan()
     assert result_code == ResultCode.STARTED
 
-    assert "Dish is in MAINTENANCE mode: abort will only cancel LRCs." in caplog.text
+    assert "Dish is in MAINTENANCE mode: AbortScan will only cancel LRCs." in caplog.text
     assert "[...]" not in caplog.text
     assert "<- DishManager.Abort" in caplog.text
 
@@ -87,15 +131,15 @@ def test_abort_does_not_run_full_sequence_in_maintenance_dishmode(
         PointingState.TRACK,
     ],
 )
-def test_abort_during_dish_movement(dish_manager_resources, event_store_class, pointing_state):
-    """Verify Abort executes the abort sequence."""
+def test_abortscan_during_dish_movement(dish_manager_resources, event_store_class, pointing_state):
+    """Verify AbortScan executes the abort sequence."""
     device_proxy, dish_manager_cm = dish_manager_resources
     ds_cm = dish_manager_cm.sub_component_managers["DS"]
     spf_cm = dish_manager_cm.sub_component_managers["SPF"]
     spfrx_cm = dish_manager_cm.sub_component_managers["SPFRX"]
 
     dish_mode_event_store = event_store_class()
-    status_event_store = event_store_class()
+    result_event_store = event_store_class()
     cmds_in_queue_store = event_store_class()
 
     device_proxy.subscribe_event(
@@ -105,9 +149,9 @@ def test_abort_during_dish_movement(dish_manager_resources, event_store_class, p
     )
 
     device_proxy.subscribe_event(
-        "Status",
+        "lrcFinished",
         tango.EventType.CHANGE_EVENT,
-        status_event_store,
+        result_event_store,
     )
 
     device_proxy.subscribe_event(
@@ -121,10 +165,6 @@ def test_abort_during_dish_movement(dish_manager_resources, event_store_class, p
     spf_cm._update_component_state(operatingmode=SPFOperatingMode.OPERATE)
     spfrx_cm._update_component_state(operatingmode=SPFRxOperatingMode.OPERATE)
     dish_mode_event_store.wait_for_value(DishMode.OPERATE)
-
-    # since we check that the queue is empty, remove the empty queue
-    # event received after subscription to prevent false reporting
-    cmds_in_queue_store.clear_queue()
 
     # tracktable will be reset when the dish is tracking. this will make another call to
     # DS to fetch a tai calculation. just replace that object to use the manual approach
@@ -141,7 +181,7 @@ def test_abort_during_dish_movement(dish_manager_resources, event_store_class, p
     ds_cm._update_component_state(pointingstate=pointing_state)
 
     # Abort the LRC
-    device_proxy.Abort()
+    [[_], [unique_id]] = device_proxy.AbortScan()
     ds_cm._update_component_state(
         **{
             "pointingstate": PointingState.READY,
@@ -150,19 +190,18 @@ def test_abort_during_dish_movement(dish_manager_resources, event_store_class, p
         }
     )
 
-    status_event_store.wait_for_progress_update("Abort sequence completed", timeout=30)
-
-    # Confirm that abort cleared the command queue
-    cmds_in_queue_store.wait_for_value((), timeout=30)
+    result_event_store.wait_for_finished_command_result(
+        unique_id, '[0, "Abort sequence completed. Abort completed OK"]', timeout=30
+    )
     assert device_proxy.dishMode == DishMode.STANDBY_FP
 
 
 @pytest.mark.unit
 @pytest.mark.forked
-def test_abort_sends_lrc_update_after_abort_sequence_finishes(
+def test_abortscan_sends_lrc_update_after_abort_sequence_finishes(
     dish_manager_resources, event_store_class
 ):
-    """Verify Abort sends LRC update after abort sequence finishes."""
+    """Verify AbortScan sends LRC update after abort sequence finishes."""
     device_proxy, dish_manager_cm = dish_manager_resources
     ds_cm = dish_manager_cm.sub_component_managers["DS"]
     spf_cm = dish_manager_cm.sub_component_managers["SPF"]
@@ -193,7 +232,7 @@ def test_abort_sends_lrc_update_after_abort_sequence_finishes(
     ds_cm._update_component_state(pointingstate=PointingState.SLEW)
 
     # Abort the LRC
-    [[result_code], [abort_unique_id]] = device_proxy.Abort()
+    [[result_code], [abort_unique_id]] = device_proxy.AbortScan()
     assert result_code == ResultCode.STARTED
     assert device_proxy.dishMode == DishMode.OPERATE
 

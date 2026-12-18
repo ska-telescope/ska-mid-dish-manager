@@ -25,7 +25,6 @@ from tests.utils import remove_subscriptions, setup_subscriptions
     ],
 )
 def test_spf_lna_power_state_attributes_initial_values(
-    reset_dish_to_standby,
     dish_manager_proxy: tango.DeviceProxy,
     attribute_name: str,
 ) -> None:
@@ -54,7 +53,7 @@ def test_spf_lna_power_state_attributes_initial_values(
     ],
 )
 def test_spf_lna_power_state_attributes_types(
-    reset_dish_to_standby, dish_manager_proxy: tango.DeviceProxy, attribute_name: str
+    dish_manager_proxy: tango.DeviceProxy, attribute_name: str
 ) -> None:
     """Test the spf lna attribute configurations are read and write."""
     attr_cb_mapping = {}
@@ -79,7 +78,6 @@ def test_spf_lna_power_state_attributes_types(
     ],
 )
 def test_spf_lna_power_state_rejects_attribute_writes(
-    reset_dish_to_standby,
     attribute_name: str,
     dish_manager_proxy: tango.DeviceProxy,
 ) -> None:
@@ -89,10 +87,7 @@ def test_spf_lna_power_state_rejects_attribute_writes(
     attr_cb_mapping = {}
     subscriptions = setup_subscriptions(dish_manager_proxy, attr_cb_mapping)
     err_msg = "Cannot change LNA power state while dish is not in operate or maintanance mode."
-    assert dish_manager_proxy.read_attribute("dishMode").value not in [  # ty: ignore[unresolved-attribute]
-        DishMode.OPERATE,
-        DishMode.MAINTENANCE,
-    ]
+    assert dish_manager_proxy.dishMode not in [DishMode.OPERATE, DishMode.MAINTENANCE]
     with pytest.raises(tango.DevFailed) as exc_info:
         dish_manager_proxy.write_attribute(attribute_name, True)
     err_desc = exc_info.value.args[0].desc
@@ -102,47 +97,45 @@ def test_spf_lna_power_state_rejects_attribute_writes(
 
 @pytest.mark.acceptance
 @pytest.mark.parametrize(
-    "band, attribute_name",
+    "attribute_name",
     [
-        ("1", "b1LnaHPowerState"),
-        ("2", "b2LnaHPowerState"),
-        ("1", "b1LnaVPowerState"),
-        ("2", "b2LnaVPowerState"),
-        ("3", "b3LnaPowerState"),
-        ("4", "b4LnaPowerState"),
-        ("5a", "b5aLnaPowerState"),
-        ("5b", "b5bLnaPowerState"),
+        "b1LnaHPowerState",
+        "b2LnaHPowerState",
+        "b1LnaVPowerState",
+        "b2LnaVPowerState",
+        "b3LnaPowerState",
+        "b4LnaPowerState",
+        "b5aLnaPowerState",
+        "b5bLnaPowerState",
     ],
 )
 def test_spf_lna_power_state_change_on_dishmode_operate(
-    band: str,
     attribute_name: str,
     dish_manager_proxy: tango.DeviceProxy,
     event_store_class: Any,
 ) -> None:
     """Test that SPF Lna Power State change updates when dishmode is in operate."""
     dm_event_store = event_store_class()
+    lrc_finished_events = event_store_class()
     spf_lna_power_state_attr_event_store = event_store_class()
     attr_cb_mapping = {
         "dishMode": dm_event_store,
+        "lrcFinished": lrc_finished_events,
         attribute_name: spf_lna_power_state_attr_event_store,
     }
-
     subscriptions = setup_subscriptions(dish_manager_proxy, attr_cb_mapping)
 
     try:
         if dish_manager_proxy.dishMode != DishMode.OPERATE:
-            configure_band_cmd = getattr(dish_manager_proxy, f"ConfigureBand{band}")
-            configure_band_cmd(True)
+            dish_manager_proxy.ConfigureBand1(True)
             dm_event_store.wait_for_value(DishMode.OPERATE, timeout=60)
-        # Setting LNA power state to False as a precondition for the test to check change event
-        dish_manager_proxy.write_attribute(attribute_name, False)
         dish_manager_proxy.write_attribute(attribute_name, True)
         spf_lna_power_state_attr_event_store.wait_for_value(
             True, timeout=30, proxy=dish_manager_proxy
         )
 
     finally:
+        dish_manager_proxy.write_attribute(attribute_name, False)
         remove_subscriptions(subscriptions)
 
 
@@ -150,37 +143,34 @@ def test_spf_lna_power_state_change_on_dishmode_operate(
 @pytest.mark.parametrize(
     "attribute_name",
     [
-        "b1lnahpowerstate",
-        "b2lnahpowerstate",
-        "b1lnavpowerstate",
-        "b2lnavpowerstate",
-        "b3lnapowerstate",
-        "b4lnapowerstate",
-        "b5alnapowerstate",
-        "b5blnapowerstate",
+        "b1LnaHPowerState",
+        "b2LnaHPowerState",
+        "b1LnaVPowerState",
+        "b2LnaVPowerState",
+        "b3LnaPowerState",
+        "b4LnaPowerState",
+        "b5aLnaPowerState",
+        "b5bLnaPowerState",
     ],
 )
-def test_spf_lna_power_state_change_on_dishmode_maintainance(
-    reset_dish_to_standby,
+def test_spf_lna_power_state_change_on_dishmode_maintenance(
     attribute_name: str,
     dish_manager_proxy: tango.DeviceProxy,
     event_store_class: Any,
 ) -> None:
-    """Test that SPF Lna Power State change updates when dishmode is in maintainance."""
+    """Test that SPF Lna Power State change updates when dishmode is in maintenance."""
     dm_event_store = event_store_class()
     spf_lna_power_state_attr_event_store = event_store_class()
     attr_cb_mapping = {
         "dishMode": dm_event_store,
         attribute_name: spf_lna_power_state_attr_event_store,
     }
-
     subscriptions = setup_subscriptions(dish_manager_proxy, attr_cb_mapping)
+
     try:
-        if dish_manager_proxy.dishmode != DishMode.MAINTENANCE:
+        if dish_manager_proxy.dishMode != DishMode.MAINTENANCE:
             dish_manager_proxy.SetMaintenanceMode()
-            dm_event_store.wait_for_value(DishMode.MAINTENANCE, timeout=300)
-        # Setting LNA power state to False as a precondition for the test to check change event
-        dish_manager_proxy.write_attribute(attribute_name, False)
+            dm_event_store.wait_for_value(DishMode.MAINTENANCE, timeout=180)
         dish_manager_proxy.write_attribute(attribute_name, True)
         spf_lna_power_state_attr_event_store.wait_for_value(True, timeout=30)
     finally:

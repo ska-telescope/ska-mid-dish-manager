@@ -11,7 +11,9 @@ from ska_mid_dish_manager.component_managers.ds_cm import DSComponentManager
 from ska_mid_dish_manager.devices.DishManagerDS import DishManager
 from ska_mid_dish_manager.models.constants import DEFAULT_DS_MANAGER_TRL
 
-DISH_MAN_CM_DS_FQDN_IDX = 5
+# Positional index of ds_device_fqdn in DishManagerComponentManager's arguments
+# (logger, version callback, quality callback, device name, ds_device_fqdn, ...)
+DISH_MAN_CM_DS_FQDN_IDX = 4
 
 
 @pytest.mark.unit

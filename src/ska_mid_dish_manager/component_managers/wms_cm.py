@@ -9,7 +9,9 @@ from typing import Any, Callable, List, Optional
 
 import tango
 from ska_control_model import CommunicationStatus
-from ska_tango_base.base import BaseComponentManager
+from ska_control_model.future import ControlMode
+
+from ska_mid_dish_manager.component_managers.base_component_manager import BaseComponentManager
 
 GROUP_REQUEST_TIMEOUT_MS = 3000
 
@@ -128,7 +130,7 @@ class WMSComponentManager(BaseComponentManager):
         """Start WMS Tango device monitoring of the weather station servers."""
         while not self._stop_monitoring_flag.wait(timeout=self._wms_polling_period):
             try:
-                self.write_wms_group_attribute_value("controlMode", 1)
+                self.write_wms_group_attribute_value("controlMode", ControlMode.MONITOR_NO_CONTROL)
                 break
             except tango.DevFailed:
                 self.logger.error(
@@ -147,7 +149,7 @@ class WMSComponentManager(BaseComponentManager):
         self._wind_gust_buffer.clear()
 
         try:
-            self.write_wms_group_attribute_value("controlMode", 0)
+            self.write_wms_group_attribute_value("controlMode", ControlMode.NO_MONITOR_NO_CONTROL)
             self._wms_device_group.remove_all()  # ty: ignore[unresolved-attribute]
         except tango.DevFailed:
             self.logger.error(

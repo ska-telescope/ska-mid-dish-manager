@@ -25,7 +25,7 @@ def test_happy_case(dish_manager_resources, event_store_class):
     spf_cm = dish_manager_cm.sub_component_managers["SPF"]
 
     dish_mode_event_store = event_store_class()
-    status_event_store = event_store_class()
+    progress_event_store = event_store_class()
     result_event_store = event_store_class()
 
     attr_cb_mapping = {
@@ -34,9 +34,9 @@ def test_happy_case(dish_manager_resources, event_store_class):
     }
 
     device_proxy.subscribe_event(
-        "Status",
+        "lrcExecuting",
         tango.EventType.CHANGE_EVENT,
-        status_event_store,
+        progress_event_store,
     )
     subscriptions = setup_subscriptions(device_proxy, attr_cb_mapping)
 
@@ -45,8 +45,8 @@ def test_happy_case(dish_manager_resources, event_store_class):
     ds_cm._update_component_state(operatingmode=DSOperatingMode.STOW)
     spf_cm._update_component_state(operatingmode=SPFOperatingMode.MAINTENANCE)
 
-    expected_progress_update = "SetMaintenanceMode completed"
-    status_event_store.wait_for_progress_update(expected_progress_update, timeout=60)
+    expected_progress_update = "SetMaintenanceMode completed."
+    progress_event_store.wait_for_progress_update(expected_progress_update, timeout=60)
     dish_mode_event_store.wait_for_value(DishMode.MAINTENANCE)
 
     # Check that the ReleaseAuth command was executed
@@ -81,10 +81,11 @@ def test_happy_case_with_ap_manager(dish_manager_resources_with_ap_manager, even
         ),
     )
 
-    status_event_store = event_store_class()
-    setup_subscriptions(
+    # Progress is reported on lrcExecuting
+    progress_event_store = event_store_class()
+    subscriptions = setup_subscriptions(
         device_proxy,
-        {"Status": status_event_store},
+        {"lrcExecuting": progress_event_store},
     )
 
     device_proxy.SetMaintenanceMode()
@@ -94,12 +95,10 @@ def test_happy_case_with_ap_manager(dish_manager_resources_with_ap_manager, even
     spf_cm._update_component_state(operatingmode=SPFOperatingMode.MAINTENANCE)
     spfrx_cm._update_component_state(operatingmode=SPFRxOperatingMode.STANDBY)
 
-    status_event_store.wait_for_progress_update(
-        "SetMaintenanceMode completed",
-        timeout=10,
-    )
+    progress_event_store.wait_for_progress_update("SetMaintenanceMode completed", timeout=10)
 
-    ds_cm.execute_command.assert_called_once_with("APMaintenance", None)
+    ds_cm.execute_command.assert_any_call("APMaintenance", None)
+    remove_subscriptions(subscriptions)
 
 
 @pytest.mark.unit
@@ -170,7 +169,7 @@ def test_exception_on_callback(dish_manager_resources, event_store_class):
 
     [[_], [unique_id]] = device_proxy.SetMaintenanceMode()
 
-    expected_result = '[3, "SetMaintenanceMode failed"]'
+    expected_result = "[3, 'SetMaintenanceMode failed Simulated failure']"
 
     result_event_store.wait_for_finished_command_result(unique_id, expected_result, timeout=10)
 

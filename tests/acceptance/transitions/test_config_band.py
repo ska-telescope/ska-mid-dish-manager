@@ -1,6 +1,7 @@
 """Test ConfigureBand2."""
 
 import pytest
+from ska_control_model import ResultCode
 from ska_mid_dish_dcp_lib.device.b5dc_device_mappings import B5dcFrequency
 
 from ska_mid_dish_manager.models.constants import AP_MANAGER_TRL_FAMILY_NAME
@@ -39,12 +40,12 @@ def test_configure_band_a(monitor_tango_servers, event_store_class, dish_manager
     dm_event_store = event_store_class()
     config_band_event_store = event_store_class()
     result_event_store = event_store_class()
-    status_event_store = event_store_class()
+    progress_event_store = event_store_class()
 
     attr_cb_mapping = {
         "dishMode": dm_event_store,
         "configuredBand": config_band_event_store,
-        "Status": status_event_store,
+        "lrcExecuting": progress_event_store,
         "lrcFinished": result_event_store,
     }
     subscriptions = setup_subscriptions(dish_manager_proxy, attr_cb_mapping)
@@ -58,7 +59,7 @@ def test_configure_band_a(monitor_tango_servers, event_store_class, dish_manager
 
     dm_event_store.clear_queue()
     config_band_event_store.clear_queue()
-    status_event_store.clear_queue()
+    progress_event_store.clear_queue()
 
     [[_], [unique_id]] = dish_manager_proxy.ConfigureBand2(True)
     result_event_store.wait_for_finished_command_result(
@@ -89,7 +90,7 @@ def test_configure_band_a(monitor_tango_servers, event_store_class, dish_manager
         "SetOperateMode completed.",
     ]
 
-    events = status_event_store.get_queue_values()
+    events = progress_event_store.get_queue_values()
     events_string = "".join([str(attr_value) for _, attr_value in events])
     for message in expected_progress_updates:
         assert message in events_string
@@ -132,12 +133,14 @@ def test_configure_band_b(
         pytest.skip(f"Already in band {expected_band}")  # ty: ignore[too-many-positional-arguments]
 
     main_event_store = event_store_class()
+    dish_mode_event_store = event_store_class()
     result_event_store = event_store_class()
-    status_event_store = event_store_class()
+    progress_event_store = event_store_class()
 
     attr_cb_mapping = {
         "configuredBand": main_event_store,
-        "Status": status_event_store,
+        "dishMode": dish_mode_event_store,
+        "lrcExecuting": progress_event_store,
         "lrcFinished": result_event_store,
     }
     subscriptions = setup_subscriptions(dish_manager_proxy, attr_cb_mapping)
@@ -145,6 +148,7 @@ def test_configure_band_b(
     res = dish_manager_proxy.command_inout(band_request, True)
     assert res
     assert len(res) == 2
+    [_], [unique_id] = res
     main_event_store.wait_for_value(expected_band, timeout=15)
     assert dish_manager_proxy.configuredBand == expected_band
 
@@ -159,16 +163,21 @@ def test_configure_band_b(
         f"Running {spfrx_config_band_cmd.replace('SPFRX.', '')} on device SPFRX",
         f"Awaiting SPFRX configuredband change to {message_str}",
     ]
-    if expected_band == Band.B5b:
-        events = status_event_store.wait_for_progress_update("ConfigureBand5b complete", timeout=6)
-    else:
-        events = status_event_store.wait_for_progress_update(f"{band_request} complete", timeout=6)
+    events = progress_event_store.wait_for_progress_update(f"{band_request} complete", timeout=6)
     events_string = "".join([str(event.attr_value.value) for event in events])
 
     # Check that all the expected progress messages appeared
     # in the event store.
     for message in expected_progress_updates:
         assert message in events_string
+
+    # "<band_request> complete" is reported before the final SetOperateMode step, so wait for
+    # the command to finish and the dish to settle in OPERATE. Otherwise the next test can
+    # command the dish while it is still changing band and its dishMode is UNKNOWN.
+    result_event_store.wait_for_finished_command_result(
+        unique_id, '[0, "SetOperateMode completed."]', timeout=30
+    )
+    dish_mode_event_store.wait_for_value(DishMode.OPERATE, timeout=30)
 
     remove_subscriptions(subscriptions)
 
@@ -183,12 +192,12 @@ def test_configure_band_2_from_stow(
     dm_event_store = event_store_class()
     config_band_event_store = event_store_class()
     result_event_store = event_store_class()
-    status_event_store = event_store_class()
+    progress_event_store = event_store_class()
 
     attr_cb_mapping = {
         "dishMode": dm_event_store,
         "configuredBand": config_band_event_store,
-        "Status": status_event_store,
+        "lrcExecuting": progress_event_store,
         "lrcFinished": result_event_store,
     }
     subscriptions = setup_subscriptions(dish_manager_proxy, attr_cb_mapping)
@@ -203,13 +212,16 @@ def test_configure_band_2_from_stow(
 
     dm_event_store.clear_queue()
     config_band_event_store.clear_queue()
-    status_event_store.clear_queue()
+    progress_event_store.clear_queue()
 
     # Stow the dish
     current_el = dish_manager_proxy.achievedPointing[2]
     stow_position = 90.2  # NOTE We have no defined STOW position for the AP Manager
     estimate_stow_duration = stow_position - current_el  # elevation speed is 1 degree per second
-    dish_manager_proxy.SetStowMode()
+    [[result_code], [message]] = dish_manager_proxy.SetStowMode()
+    # SetStowMode is a fast command: its message is the command reply, not an LRC progress update
+    assert result_code == ResultCode.STARTED
+    assert message == "Stow called on Dish Structure, monitor achievedPointing and dishmode"
     dm_event_store.wait_for_value(DishMode.STOW, timeout=estimate_stow_duration + 10)
 
     [[_], [unique_id]] = dish_manager_proxy.ConfigureBand2(True)
@@ -219,7 +231,6 @@ def test_configure_band_2_from_stow(
     config_band_event_store.wait_for_value(Band.B2, timeout=30)
 
     expected_progress_updates = [
-        "Stow called, monitor dishmode for LRC completed",
         "ConfigureBand2 started",
         "DS.SetIndexPosition started",
         "Awaiting DS indexerposition change to B2",
@@ -248,7 +259,7 @@ def test_configure_band_2_from_stow(
         "ConfigureBand2 completed.",
     ]
 
-    events = status_event_store.get_queue_values(timeout=0)
+    events = progress_event_store.get_queue_values(timeout=0)
 
     events_string = "".join([str(attr_value) for _, attr_value in events])
     for message in expected_progress_updates:
@@ -270,12 +281,12 @@ def test_configure_band_json(
     dm_event_store = event_store_class()
     config_band_event_store = event_store_class()
     result_event_store = event_store_class()
-    status_event_store = event_store_class()
+    progress_event_store = event_store_class()
 
     attr_cb_mapping = {
         "dishMode": dm_event_store,
         "configuredBand": config_band_event_store,
-        "Status": status_event_store,
+        "lrcExecuting": progress_event_store,
         "lrcFinished": result_event_store,
     }
     subscriptions = setup_subscriptions(dish_manager_proxy, attr_cb_mapping)
@@ -303,7 +314,7 @@ def test_configure_band_json(
 
     dm_event_store.clear_queue()
     config_band_event_store.clear_queue()
-    status_event_store.clear_queue()
+    progress_event_store.clear_queue()
 
     json_payload_2 = """
     {
@@ -362,7 +373,7 @@ def test_configure_band_json(
         "SetOperateMode completed.",
     ]
 
-    events = status_event_store.get_queue_values(timeout=0)
+    events = progress_event_store.get_queue_values(timeout=0)
 
     events_string = "".join([str(attr_value) for _, attr_value in events])
     for message in expected_progress_updates:
@@ -370,7 +381,7 @@ def test_configure_band_json(
 
     # Do it again to check result
     result_event_store.clear_queue()
-    status_event_store.clear_queue()
+    progress_event_store.clear_queue()
     # Check that dish manager allows configure band when already in requested band
     # but does not set the indexer position again.
     [[_], [unique_id]] = dish_manager_proxy.ConfigureBand(json_payload_2)
@@ -413,7 +424,7 @@ def test_configure_band_json(
         "SetOperateMode completed.",
     ]
 
-    events = status_event_store.get_queue_values(timeout=0)
+    events = progress_event_store.get_queue_values(timeout=0)
 
     events_string = "".join([str(attr_value) for _, attr_value in events])
     for message in expected_progress_updates:
@@ -422,7 +433,8 @@ def test_configure_band_json(
     remove_subscriptions(subscriptions)
 
 
-@pytest.mark.acceptance_incl_b5dc
+@pytest.mark.b5dc
+@pytest.mark.acceptance
 def test_configure_band_json_with_b5dc_fanout(
     monitor_tango_servers,
     event_store_class,
@@ -433,12 +445,12 @@ def test_configure_band_json_with_b5dc_fanout(
     dm_event_store = event_store_class()
     config_band_event_store = event_store_class()
     result_event_store = event_store_class()
-    status_event_store = event_store_class()
+    progress_event_store = event_store_class()
 
     dm_attr_cb_mapping = {
         "dishMode": dm_event_store,
         "configuredBand": config_band_event_store,
-        "Status": status_event_store,
+        "lrcExecuting": progress_event_store,
         "lrcFinished": result_event_store,
     }
 
@@ -537,7 +549,7 @@ def test_configure_band_json_with_b5dc_fanout(
         "SPFRX.Wait for configuredband 2 completed",
     ]
 
-    events = status_event_store.get_queue_values(timeout=0)
+    events = progress_event_store.get_queue_values(timeout=0)
 
     events_string = "".join([str(attr_value) for _, attr_value in events])
     for message in expected_status_updates:
@@ -557,12 +569,12 @@ def test_configure_band_6_from_stow(
     dm_event_store = event_store_class()
     config_band_event_store = event_store_class()
     result_event_store = event_store_class()
-    status_event_store = event_store_class()
+    progress_event_store = event_store_class()
 
     attr_cb_mapping = {
         "dishMode": dm_event_store,
         "configuredBand": config_band_event_store,
-        "Status": status_event_store,
+        "lrcExecuting": progress_event_store,
         "lrcFinished": result_event_store,
     }
     subscriptions = setup_subscriptions(dish_manager_proxy, attr_cb_mapping)
@@ -577,7 +589,7 @@ def test_configure_band_6_from_stow(
 
     dm_event_store.clear_queue()
     config_band_event_store.clear_queue()
-    status_event_store.clear_queue()
+    progress_event_store.clear_queue()
 
     # Stow the dish
     current_el = dish_manager_proxy.achievedPointing[2]
@@ -601,7 +613,7 @@ def test_configure_band_6_from_stow(
         "DS.SetIndexPosition completed",
     ]
 
-    events = status_event_store.get_queue_values(timeout=0)
+    events = progress_event_store.get_queue_values(timeout=0)
 
     events_string = "".join([str(attr_value) for _, attr_value in events])
     for message in expected_progress_updates:
@@ -622,11 +634,11 @@ def test_slow_spfrx_configure_band(
     assert slow_spfrx_proxy.configureModeDuration == 10
     dm_event_store = event_store_class()
     result_event_store = event_store_class()
-    status_event_store = event_store_class()
+    progress_event_store = event_store_class()
 
     attr_cb_mapping = {
         "dishMode": dm_event_store,
-        "Status": status_event_store,
+        "lrcExecuting": progress_event_store,
         "lrcFinished": result_event_store,
     }
     subscriptions = setup_subscriptions(dish_manager_proxy, attr_cb_mapping)
@@ -656,7 +668,7 @@ def test_slow_spfrx_configure_band(
     assert dish_manager_proxy.configuredBand == Band.B1
 
     result_event_store.clear_queue()
-    status_event_store.clear_queue()
+    progress_event_store.clear_queue()
     dm_event_store.clear_queue()
 
     json_payload_2 = """
@@ -679,7 +691,7 @@ def test_slow_spfrx_configure_band(
 
     assert dish_manager_proxy.dishMode == DishMode.OPERATE
     assert dish_manager_proxy.configuredBand == Band.B2
-    events = status_event_store.get_queue_values(timeout=0)
+    events = progress_event_store.get_queue_values(timeout=0)
 
     expected_progress_updates = (
         "ConfigureBand started",
@@ -723,7 +735,7 @@ def test_slow_spfrx_configure_band(
 
     # Do it again to check result
     result_event_store.clear_queue()
-    status_event_store.clear_queue()
+    progress_event_store.clear_queue()
     dm_event_store.clear_queue()
     # Check that dish manager allows configure band when already in requested band
     # but does not set the indexer position again.
@@ -778,7 +790,7 @@ def test_slow_spfrx_configure_band(
         "SetOperateMode completed.",
     ]
 
-    events = status_event_store.get_queue_values(timeout=0)
+    events = progress_event_store.get_queue_values(timeout=0)
 
     events_string = "".join([str(attr_value) for _, attr_value in events])
     for message in expected_progress_updates:

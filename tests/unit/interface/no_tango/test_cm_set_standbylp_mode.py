@@ -1,6 +1,7 @@
 """Tests dish manager component manager setstandbylp command handler."""
 
-from unittest.mock import MagicMock, Mock, patch
+import threading
+from unittest.mock import MagicMock, call
 
 import pytest
 from ska_control_model import ResultCode, TaskStatus
@@ -13,69 +14,68 @@ from ska_mid_dish_manager.models.dish_enums import (
     SPFOperatingMode,
     SPFRxOperatingMode,
 )
+from tests.utils import progress_call
 
 
 @pytest.mark.unit
-@patch(
-    "ska_mid_dish_manager.models.dish_mode_model.DishModeModel.is_command_allowed",
-    Mock(return_value=True),
-)
 def test_set_standbylp_handler(
     component_manager: DishManagerComponentManager,
     callbacks: dict[str, MagicMock],
+    task_abort_event: threading.Event,
 ) -> None:
     """Verify behaviour of SetStandbyLP command handler.
 
     :param component_manager: the component manager under test
-    :param callbacks: a dictionary of mocks, passed as callbacks to
-        the command tracker under test
+    :param callbacks: a dictionary of mocks
+    :param task_abort_event: the threading event used to signal task abortion
     """
-    component_manager.set_standby_lp_mode(callbacks["task_cb"])
-    # wait a bit for the lrc updates to come through
     component_state_cb = callbacks["comp_state_cb"]
-    component_state_cb.get_queue_values()
+    task_cb = callbacks["task_cb"]
+    spfrx_cm = component_manager.sub_component_managers["SPFRX"]
+    ds_cm = component_manager.sub_component_managers["DS"]
+    spf_cm = component_manager.sub_component_managers["SPF"]
 
-    expected_call_kwargs = (
-        {"status": TaskStatus.QUEUED},
-        {"status": TaskStatus.IN_PROGRESS},
+    command_thread = threading.Thread(
+        target=component_manager.set_standby_lp_mode,
+        args=(),
+        kwargs={"task_callback": task_cb, "task_abort_event": task_abort_event},
+        daemon=True,
     )
+    command_thread.start()
 
-    # check that the initial lrc updates come through
-    actual_call_kwargs = callbacks["task_cb"].call_args_list
-    for count, mock_call in enumerate(actual_call_kwargs):
-        _, kwargs = mock_call
-        assert kwargs == expected_call_kwargs[count]
-
-    progress_cb = callbacks["progress_cb"]
-    expected_progress_updates = [
-        "Awaiting SPF operatingmode change to STANDBY_LP",
-        "Awaiting SPFRX operatingmode change to STANDBY",
-        "Awaiting DS operatingmode, powerstate change to STANDBY, LOW_POWER",
-        "Fanned out commands: SPF.SetStandbyLPMode, SPFRX.SetStandbyMode, DS.SetStandbyMode",
-        "Awaiting dishmode change to STANDBY_LP",
-    ]
-    progress_updates = progress_cb.get_args_queue()
-    for msg in expected_progress_updates:
-        assert (msg,) in progress_updates
-
-    # check that the component state reports the requested command
-    component_manager.sub_component_managers["SPF"]._update_component_state(
-        operatingmode=SPFOperatingMode.STANDBY_LP
-    )
-    component_manager.sub_component_managers["SPFRX"]._update_component_state(
-        operatingmode=SPFRxOperatingMode.STANDBY
-    )
-    component_manager.sub_component_managers["DS"]._update_component_state(
+    spf_cm._update_component_state(operatingmode=SPFOperatingMode.STANDBY_LP)
+    spfrx_cm._update_component_state(operatingmode=SPFRxOperatingMode.STANDBY)
+    ds_cm._update_component_state(
         operatingmode=DSOperatingMode.STANDBY, powerstate=DSPowerState.LOW_POWER
     )
+
+    # check that the component state reports the requested command
     component_state_cb.wait_for_value("dishmode", DishMode.STANDBY_LP)
 
-    # wait a bit for the lrc updates to come through
-    component_state_cb.get_queue_values()
-    # check that the final lrc updates come through
-    task_cb = callbacks["task_cb"]
-    task_cb.assert_called_with(
-        status=TaskStatus.COMPLETED,
-        result=(ResultCode.OK, "SetStandbyLPMode completed."),
-    )
-    progress_cb.wait_for_args(("SetStandbyLPMode completed.",))
+    # wait for all the updates to be processed by the command thread
+    command_thread.join(timeout=30)
+    assert not command_thread.is_alive(), "SetStandbyLPMode did not finish in time"
+    # check that the updates come through
+    assert task_cb.call_args_list == [
+        call(status=TaskStatus.IN_PROGRESS),
+        progress_call("SetStandbyLPMode started"),
+        progress_call("SPF.SetStandbyLPMode started"),
+        progress_call("Awaiting SPF operatingmode change to STANDBY_LP"),
+        progress_call("SPFRX.SetStandbyMode started"),
+        progress_call("Awaiting SPFRX operatingmode change to STANDBY"),
+        progress_call("DS.SetStandbyMode started"),
+        progress_call("Awaiting DS operatingmode, powerstate change to STANDBY, LOW_POWER"),
+        progress_call(
+            "Fanned out commands: SPF.SetStandbyLPMode, SPFRX.SetStandbyMode, DS.SetStandbyMode"
+        ),
+        progress_call("Awaiting dishmode change to STANDBY_LP"),
+        progress_call("SPF operatingmode changed to STANDBY_LP"),
+        progress_call("SPF.SetStandbyLPMode completed"),
+        progress_call("SPFRX operatingmode changed to STANDBY"),
+        progress_call("SPFRX.SetStandbyMode completed"),
+        progress_call("DS operatingmode changed to STANDBY"),
+        progress_call("DS powerstate changed to LOW_POWER"),
+        progress_call("DS.SetStandbyMode completed"),
+        progress_call("SetStandbyLPMode completed."),
+        call(status=TaskStatus.COMPLETED, result=(ResultCode.OK, "SetStandbyLPMode completed.")),
+    ]
