@@ -116,7 +116,7 @@ server:
                   properties:
                     - name: "__value"
                       values:
-                        - "MONITOR_AND_CONTROL"
+                        - "2"
 
   {{- end }}
 depends_on:
