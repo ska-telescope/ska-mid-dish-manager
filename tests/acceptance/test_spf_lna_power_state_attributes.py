@@ -110,6 +110,7 @@ def test_spf_lna_power_state_rejects_attribute_writes(
     ],
 )
 def test_spf_lna_power_state_change_on_dishmode_operate(
+    reset_dish_to_standby,  # TODO Remove after testing
     attribute_name: str,
     dish_manager_proxy: tango.DeviceProxy,
     event_store_class: Any,
