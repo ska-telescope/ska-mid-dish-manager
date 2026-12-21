@@ -3,9 +3,13 @@
 import logging
 import threading
 import time
+from collections.abc import Generator
 
 import pytest
+from ska_tango_base.software_bus.testing import bus_test_context
+from ska_tango_base.type_hints import BusProtocol
 
+from ska_mid_dish_manager.attr_signals.conn_states import ConnectionStateSignalsMixin
 from ska_mid_dish_manager.models.constants import (
     DEFAULT_B5DC_PROXY_TRL,
     DEFAULT_DISH_MANAGER_TRL,
@@ -53,6 +57,16 @@ def pytest_addoption(parser):
         default=DEFAULT_DS_MANAGER_TRL,
         help="FQDN of the DS/AP Manager Tango device",
     )
+
+
+@pytest.fixture
+def shared_bus() -> Generator[BusProtocol]:
+    """Return a running signal bus set up like DishManager's.
+
+    The connection state signals are marked as stored and hold their initial values.
+    """
+    with bus_test_context(ConnectionStateSignalsMixin()) as bus:
+        yield bus
 
 
 @pytest.fixture

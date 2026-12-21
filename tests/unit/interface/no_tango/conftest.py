@@ -6,6 +6,7 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 from ska_control_model import CommunicationStatus, TaskStatus
+from ska_tango_base.type_hints import BusProtocol
 
 from ska_mid_dish_manager.component_managers.dish_manager_cm import DishManagerComponentManager
 from tests.utils import ComponentStateStore, MethodCallsStore
@@ -42,10 +43,13 @@ def execute_command_side_effect(command_name, command_arg=None, truncate_arg_in_
 
 
 @pytest.fixture()
-def component_manager(callbacks: dict[str, MagicMock]) -> Generator[DishManagerComponentManager]:
+def component_manager(
+    callbacks: dict[str, MagicMock], shared_bus: BusProtocol
+) -> Generator[DishManagerComponentManager]:
     """Fixture that returns the component manager under test.
 
     :param callbacks: a dictionary of mocks passed as callbacks
+    :param shared_bus: the signal bus shared with the component manager
 
     :return: the component manager under test
     """
@@ -81,6 +85,7 @@ def component_manager(callbacks: dict[str, MagicMock]) -> Generator[DishManagerC
     ):
         dish_manager_cm = DishManagerComponentManager(
             LOGGER,
+            shared_bus,
             callbacks["build_state_cb"],
             callbacks["quality_state_cb"],
             "device-1",

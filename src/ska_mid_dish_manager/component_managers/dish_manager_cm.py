@@ -26,7 +26,7 @@ from ska_mid_dish_dcp_lib.device.b5dc_device_mappings import (
 )
 from ska_tango_base import faults
 from ska_tango_base.executor import TaskAborted, TaskExecutor
-from ska_tango_base.type_hints import ProgressCallbackType
+from ska_tango_base.type_hints import BusProtocol, ProgressCallbackType
 
 from ska_mid_dish_manager.component_managers.ap_manager_cm import APComponentManager
 from ska_mid_dish_manager.component_managers.b5dc_cm import B5DCComponentManager
@@ -99,6 +99,15 @@ from ska_mid_dish_manager.utils.ska_epoch_to_tai import get_current_tai_timestam
 from ska_mid_dish_manager.utils.tango_helpers import TangoDbAccessor
 
 
+def _connection_state_signal(device: str) -> str:
+    """Return the absolute shared bus signal name for a sub-device's connection state.
+
+    :param device: sub-device name, e.g. "DS", "SPFRX" or a ``DishDevice`` member
+    :return: signal name, e.g. ".ds_connection_state"
+    """
+    return f".{device.lower()}_connection_state"
+
+
 class DishManagerComponentManager(BaseComponentManager):
     """A component manager for DishManager.
 
@@ -109,6 +118,7 @@ class DishManagerComponentManager(BaseComponentManager):
     def __init__(
         self,
         logger: logging.Logger,
+        shared_bus: BusProtocol,
         build_state_callback,
         quality_state_callback,
         tango_device_name: str,
@@ -131,6 +141,7 @@ class DishManagerComponentManager(BaseComponentManager):
         **kwargs,
     ):
         self.logger = logger
+        self._shared_bus = shared_bus
         self.tango_device_name = tango_device_name
         self._tango_db_accessor = TangoDbAccessor(logger, tango_device_name)
         default_watchdog_timeout = kwargs.pop("default_watchdog_timeout", 0.0)
@@ -187,11 +198,6 @@ class DishManagerComponentManager(BaseComponentManager):
             b4capabilitystate=CapabilityStates.UNKNOWN,
             b5acapabilitystate=CapabilityStates.UNKNOWN,
             b5bcapabilitystate=CapabilityStates.UNKNOWN,
-            spfconnectionstate=CommunicationStatus.DISABLED,
-            spfrxconnectionstate=CommunicationStatus.DISABLED,
-            dsconnectionstate=CommunicationStatus.DISABLED,
-            wmsconnectionstate=CommunicationStatus.DISABLED,
-            b5dcconnectionstate=CommunicationStatus.DISABLED,
             band0pointingmodelparams=[],
             band1pointingmodelparams=[],
             band2pointingmodelparams=[],
@@ -256,8 +262,6 @@ class DishManagerComponentManager(BaseComponentManager):
             dscerrorstatus="OK",
             dscwarningstatus="OK",
             dscsafetystatus="OK",
-            dscconnectionstate=CommunicationStatus.DISABLED,
-            b5dcserverconnectionstate=CommunicationStatus.DISABLED,
             b1healthstate=SPFHealthState.UNKNOWN,
             b2healthstate=SPFHealthState.UNKNOWN,
             b345healthstate=SPFHealthState.UNKNOWN,
@@ -668,8 +672,8 @@ class DishManagerComponentManager(BaseComponentManager):
     def get_sub_device_communication_states(self) -> Dict[str, CommunicationStatus]:
         """Return the communication state of each active (non-ignored) sub-device."""
         return {
-            name: cm.communication_state
-            for name, cm in self.get_active_sub_component_managers().items()
+            name: self._shared_bus.get_last_emitted_value(_connection_state_signal(name))
+            for name in self.get_active_sub_component_managers()
         }
 
     def _get_device_attribute_property_value(self, attribute_name) -> Optional[str]:
@@ -906,37 +910,12 @@ class DishManagerComponentManager(BaseComponentManager):
         spf_component_state_dict = self.sub_component_managers["SPF"].component_state
         spfrx_component_state_dict = self.sub_component_managers["SPFRX"].component_state
 
-        active_sub_component_managers = self.get_active_sub_component_managers()
-
-        # Check the b5dc subcomponent managers exist and that the device is not ignored
-        is_b5dc_monitored = "B5DC" in active_sub_component_managers
-
-        b5dc_component_state_dict = {}
-        if is_b5dc_monitored:
-            b5dc_component_state_dict = self.sub_component_managers["B5DC"].component_state
-
         # Use the subcomponent manager objects to get the communication_state
         # directly as communicationState is not part of the component state dict
-        ds_comm_state = getattr(
-            active_sub_component_managers.get("DS", {}),
-            "communication_state",
-            CommunicationStatus.DISABLED,
-        )
-        spfrx_comm_state = getattr(
-            active_sub_component_managers.get("SPFRX", {}),
-            "communication_state",
-            CommunicationStatus.DISABLED,
-        )
-        spf_comm_state = getattr(
-            active_sub_component_managers.get("SPF", {}),
-            "communication_state",
-            CommunicationStatus.DISABLED,
-        )
-        b5dc_comm_state = getattr(
-            active_sub_component_managers.get("B5DC", {}),
-            "communication_state",
-            CommunicationStatus.DISABLED,
-        )
+        ds_comm_state = self._shared_bus.get_last_emitted_value(".ds_connection_state")
+        spfrx_comm_state = self._shared_bus.get_last_emitted_value(".spfrx_connection_state")
+        spf_comm_state = self._shared_bus.get_last_emitted_value(".spf_connection_state")
+        b5dc_comm_state = self._shared_bus.get_last_emitted_value(".b5dc_connection_state")
 
         new_health_state = self._state_transition.compute_dish_health_state(
             ds_comm_state,
@@ -946,7 +925,9 @@ class DishManagerComponentManager(BaseComponentManager):
             ds_component_state_dict,
             spfrx_component_state_dict if not self.is_device_ignored("SPFRX") else None,
             spf_component_state_dict if not self.is_device_ignored("SPF") else None,
-            b5dc_component_state_dict if is_b5dc_monitored else None,
+            self.sub_component_managers["B5DC"].component_state
+            if "B5DC" in self.sub_component_managers
+            else None,
         )
 
         self.logger.info(
@@ -972,12 +953,12 @@ class DishManagerComponentManager(BaseComponentManager):
                 "name",
                 spf_component_state_dict["healthstate"],
             ),
-            getattr(ds_comm_state, "name", ds_comm_state),
-            CommunicationStatus(ds_component_state_dict["connectionstate"]),
-            getattr(spfrx_comm_state, "name", spfrx_comm_state),
-            getattr(spf_comm_state, "name", spf_comm_state),
-            getattr(b5dc_comm_state, "name", b5dc_comm_state),
-            b5dc_component_state_dict.get("connectionstate", CommunicationStatus.DISABLED),
+            self._shared_bus.get_last_emitted_value(".ds_connection_state"),
+            self._shared_bus.get_last_emitted_value(".dsc_connection_state"),
+            self._shared_bus.get_last_emitted_value(".spfrx_connection_state"),
+            self._shared_bus.get_last_emitted_value(".spf_connection_state"),
+            self._shared_bus.get_last_emitted_value(".b5dc_connection_state"),
+            self._shared_bus.get_last_emitted_value(".b5dc_server_connection_state"),
         )
 
         new_health_info = self.generate_healthinfo()
@@ -1067,8 +1048,11 @@ class DishManagerComponentManager(BaseComponentManager):
     def _update_connection_state_attribute(
         self, device: str, connection_state: CommunicationStatus
     ):
-        state_name = f"{device.lower()}connectionstate"
-        self._update_component_state(**{state_name: connection_state})
+        """Emit the sub-device connection state on the shared bus.
+
+        The emission updates the matching ``<device>ConnectionState`` attribute.
+        """
+        self._shared_bus.emit(_connection_state_signal(device), connection_state)
 
     def _evaluate_wind_speed_averages(self, **computed_averages):
         """Evaluate wind speed averages and trigger auto stow if necessary."""
@@ -1422,7 +1406,7 @@ class DishManagerComponentManager(BaseComponentManager):
                 "Updating dscconnectionstate with state: %s",
                 dscconnectionstate,
             )
-            self._update_component_state(dscconnectionstate=dscconnectionstate)
+            self._shared_bus.emit(".dsc_connection_state", dscconnectionstate)
 
         # B5dcServerConnectionState attribute
         if device == DishDevice.B5DC and "connectionstate" in kwargs:
@@ -1431,7 +1415,7 @@ class DishManagerComponentManager(BaseComponentManager):
                 "Updating b5dcServerConnectionState with state: %s",
                 b5dcserverconnectionstate,
             )
-            self._update_component_state(b5dcserverconnectionstate=b5dcserverconnectionstate)
+            self._shared_bus.emit(".b5dc_server_connection_state", b5dcserverconnectionstate)
 
         if "connectionstate" in kwargs:
             self._update_dish_health_state_and_info()

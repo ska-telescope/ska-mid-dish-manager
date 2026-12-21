@@ -38,6 +38,7 @@ from tango import (
 )
 from tango.server import attribute, command, device_property, run
 
+from ska_mid_dish_manager.attr_signals.conn_states import ConnectionStateSignalsMixin
 from ska_mid_dish_manager.component_managers.ap_manager_cm import APComponentManager
 from ska_mid_dish_manager.component_managers.dish_manager_cm import DishManagerComponentManager
 from ska_mid_dish_manager.models.abort_sequence_command_handler import AbortSequenceCommandHandler
@@ -99,6 +100,7 @@ FINAL_TASK_STATUSES = [
 
 
 class DishManager(
+    ConnectionStateSignalsMixin,
     LRCMixin,
     ComponentManagerMixin[DishManagerComponentManager],
     ControlModeMixin,
@@ -238,13 +240,6 @@ class DishManager(
             "spfcontrolmode": "spfControlMode",
             "spfrxcontrolmode": "spfrxControlMode",
             "b5dccontrolmode": "b5dcControlMode",
-            "spfconnectionstate": "spfConnectionState",
-            "spfrxconnectionstate": "spfrxConnectionState",
-            "dsconnectionstate": "dsConnectionState",
-            "wmsconnectionstate": "wmsConnectionState",
-            "b5dcconnectionstate": "b5dcConnectionState",
-            "dscconnectionstate": "dscConnectionState",
-            "b5dcserverconnectionstate": "b5dcServerConnectionState",
             "noisediodemode": "noiseDiodeMode",
             "periodicnoisediodepars": "periodicNoiseDiodePars",
             "pseudorandomnoisediodepars": "pseudoRandomNoiseDiodePars",
@@ -612,6 +607,7 @@ class DishManager(
 
         return DishManagerComponentManager(
             self.logger,
+            self.shared_bus,
             self._update_version_of_subdevice_on_success,
             self._attr_quality_state_changed,
             self.get_name(),
@@ -832,83 +828,6 @@ class DishManager(
             "of the last requested global pointing model when set."
         ),
     )
-
-    @attribute(
-        dtype=CommunicationStatus,
-        access=AttrWriteType.READ,
-        doc="Displays connection status to SPF device",
-    )
-    def spfConnectionState(self):
-        """Returns the spf connection state."""
-        return self.component_manager.component_state.get(
-            "spfconnectionstate", CommunicationStatus.NOT_ESTABLISHED
-        )
-
-    @attribute(
-        dtype=CommunicationStatus,
-        access=AttrWriteType.READ,
-        doc="Displays connection status to SPFRx device",
-    )
-    def spfrxConnectionState(self):
-        """Returns the spfrx connection state."""
-        return self.component_manager.component_state.get(
-            "spfrxconnectionstate", CommunicationStatus.NOT_ESTABLISHED
-        )
-
-    @attribute(
-        dtype=CommunicationStatus,
-        access=AttrWriteType.READ,
-        doc="Displays connection status to DS device",
-    )
-    def dsConnectionState(self):
-        """Returns the ds connection state."""
-        return self.component_manager.component_state.get(
-            "dsconnectionstate", CommunicationStatus.NOT_ESTABLISHED
-        )
-
-    @attribute(
-        dtype=CommunicationStatus,
-        access=AttrWriteType.READ,
-        doc="Displays connection status to wms device",
-    )
-    def wmsConnectionState(self):
-        """Returns the wms connection state."""
-        return self.component_manager.component_state.get(
-            "wmsconnectionstate", CommunicationStatus.NOT_ESTABLISHED
-        )
-
-    @attribute(
-        dtype=CommunicationStatus,
-        access=AttrWriteType.READ,
-        doc="Return the status of the connection to the B5DC proxy.",
-    )
-    def b5dcConnectionState(self) -> CommunicationStatus:
-        """Return the status of the connection to the B5DC proxy."""
-        return self.component_manager.component_state.get(
-            "b5dcconnectionstate", CommunicationStatus.NOT_ESTABLISHED
-        )
-
-    @attribute(
-        dtype=CommunicationStatus,
-        access=AttrWriteType.READ,
-        doc="Return the status of the connection of the DSManager device to the dish controller.",
-    )
-    def dscConnectionState(self) -> CommunicationStatus:
-        """Return the status of the connection of the DSManager device to the dish controller."""
-        return self.component_manager.component_state.get(
-            "dscconnectionstate", CommunicationStatus.NOT_ESTABLISHED
-        )
-
-    @attribute(
-        dtype=CommunicationStatus,
-        access=AttrWriteType.READ,
-        doc="Return the status of the connection of the B5dc Proxy device to the B5dc server.",
-    )
-    def b5dcServerConnectionState(self) -> CommunicationStatus:
-        """Return the status of the connection of the B5dc Proxy device to the B5dc server."""
-        return self.component_manager.component_state.get(
-            "b5dcserverconnectionstate", CommunicationStatus.NOT_ESTABLISHED
-        )
 
     @attribute(
         max_dim_x=3,

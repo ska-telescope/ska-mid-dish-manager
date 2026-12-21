@@ -6,6 +6,7 @@ from unittest.mock import MagicMock
 
 import pytest
 import tango
+from ska_tango_base.type_hints import BusProtocol
 
 from ska_mid_dish_manager.component_managers.dish_manager_cm import DishManagerComponentManager
 
@@ -33,6 +34,7 @@ from ska_mid_dish_manager.component_managers.dish_manager_cm import DishManagerC
 )
 def test_get_attribute_property_value(
     callbacks: dict[str, MagicMock],
+    shared_bus: BusProtocol,
     read_response,
     expected_response,
 ):
@@ -46,6 +48,7 @@ def test_get_attribute_property_value(
 
         dish_manager_cm = DishManagerComponentManager(
             logging.getLogger(__name__),
+            shared_bus,
             callbacks["build_state_cb"],
             callbacks["quality_state_cb"],
             "device-1",
