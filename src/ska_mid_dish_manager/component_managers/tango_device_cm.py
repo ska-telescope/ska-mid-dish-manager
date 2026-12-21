@@ -15,11 +15,16 @@ from tango import DeviceAttribute
 from ska_mid_dish_manager.component_managers.base_component_manager import BaseComponentManager
 from ska_mid_dish_manager.component_managers.device_monitor import TangoDeviceMonitor
 from ska_mid_dish_manager.component_managers.device_proxy_factory import DeviceProxyManager
+from ska_mid_dish_manager.component_managers.signal_emitter import SignalEmitter
 from ska_mid_dish_manager.models.constants import LOGGED_ARG_MAX_LENGTH, OPERATOR_TAG
 
 
-class TangoDeviceComponentManager(BaseComponentManager):
-    """A component manager for a Tango device."""
+class TangoDeviceComponentManager(SignalEmitter, BaseComponentManager):
+    """A component manager for a Tango device.
+
+    The DishManager component manager shares its signal bus with this component
+    manager, under the prefix ``._component_manager.<key>.`` (e.g. ``ds``).
+    """
 
     def __init__(
         self,

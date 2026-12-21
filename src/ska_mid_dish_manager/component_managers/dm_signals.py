@@ -1,21 +1,28 @@
 """Signals published by the DishManager component manager on the signal bus."""
 
 import logging
-from typing import Any, Optional
+from typing import Any, Mapping, Optional
 
 from ska_control_model import CommunicationStatus
-from ska_tango_base.software_bus import AttrSignal, SharingObserver, Signal
+from ska_tango_base.software_bus import AttrSignal, SharingObserver
+
+from ska_mid_dish_manager.component_managers.signal_emitter import SignalEmitter
 
 
-class DMSignals(SharingObserver):
+class DMSignals(SignalEmitter):
     """Mixin that publishes DishManager component manager values on the signal bus.
 
     The bus is shared with the component manager by DishManager
     (``ComponentManagerMixin.on_new_shared_bus``); the attributes declared with
     ``attribute_from_signal`` on the device read these signals.
+
+    The bus is also shared with every sub-component manager that is a
+    SharingObserver, under the prefix ``<this prefix><key in lower case>.``,
+    e.g. ``._component_manager.ds.``.
     """
 
     logger: logging.Logger
+    sub_component_managers: Mapping[str, Any]
 
     # Connection states published on the signal bus. Each starts as DISABLED when the
     # bus is shared with this component manager.
@@ -43,25 +50,6 @@ class DMSignals(SharingObserver):
         initial_value=CommunicationStatus.DISABLED
     )
 
-    def _emit_signal(self, signal: str, value: Any) -> None:
-        """Emit a value for one of this component manager's signals.
-
-        Does nothing while there is no bus: before DishManager shares its bus, after
-        ``cleanup``, or when this component manager is used without a device (unit
-        tests). Setting the Signal descriptor would raise RuntimeError in that case.
-
-        :param signal: name of a Signal declared on this class
-        :param value: the value to emit
-        :raises ValueError: if no Signal with that name is declared on this class
-        """
-        descriptor = getattr(type(self), signal, None)
-        if not isinstance(descriptor, Signal):
-            raise ValueError(f"{type(self).__name__} has no signal named {signal!r}")
-        bus = self._shared_bus
-        if bus is None:
-            return
-        bus.emit(f"{self.observer_prefix}{descriptor.relative_name}", value)
-
     def _to_communication_status(self, value: Any) -> Optional[CommunicationStatus]:
         """Convert a connectionState reported by a subservient device to the enum.
 
@@ -77,11 +65,28 @@ class DMSignals(SharingObserver):
             self.logger.warning("Ignoring invalid connectionState value: %r", value)
             return None
 
+    def on_new_shared_bus(self) -> None:
+        """Share the new bus with the sub-component managers.
+
+        The library only shares the bus with SharingObservers held directly as
+        attributes; the sub-component managers are held in a dict, so they are
+        shared here. The dict key gives each a stable prefix, so the DS and AP
+        managers (both under "DS") publish under the same names.
+        """
+        super().on_new_shared_bus()
+        for key, sub_cm in self.sub_component_managers.items():
+            if isinstance(sub_cm, SharingObserver):
+                sub_cm._path_from_root = f"{self.observer_prefix}{key.lower()}."
+                sub_cm.shared_bus = self.shared_bus
+
     def cleanup(self) -> None:
-        """Detach from the signal bus.
+        """Detach this component manager and its sub-component managers from the bus.
 
         Called by ``ComponentManagerMixin.delete_device`` (on device deletion and
         ``Init``) before the bus thread is shut down. Late updates from subservient
         devices then do not queue up on a bus that will never process them.
         """
-        self._shared_bus = None
+        for sub_cm in self.sub_component_managers.values():
+            if isinstance(sub_cm, SignalEmitter):
+                sub_cm.cleanup()
+        super().cleanup()

@@ -7,6 +7,7 @@ import tango
 from ska_control_model import CommunicationStatus
 
 from ska_mid_dish_manager.component_managers.dish_manager_cm import DishManagerComponentManager
+from ska_mid_dish_manager.component_managers.tango_device_cm import TangoDeviceComponentManager
 from ska_mid_dish_manager.devices.DishManagerDS import DishManager
 
 
@@ -84,3 +85,38 @@ def test_connection_states_follow_new_component_manager_after_init(dish_manager_
     # a late update from the old component manager must not reach the device
     old_cm._update_connection_state_attribute("WMS", CommunicationStatus.ESTABLISHED)
     assert device_proxy.wmsConnectionState == CommunicationStatus.NOT_ESTABLISHED
+
+
+def _tango_sub_component_managers(
+    component_manager: DishManagerComponentManager,
+) -> dict[str, TangoDeviceComponentManager]:
+    return {
+        key: sub_cm
+        for key, sub_cm in component_manager.sub_component_managers.items()
+        if isinstance(sub_cm, TangoDeviceComponentManager)
+    }
+
+
+@pytest.mark.unit
+@pytest.mark.forked
+def test_sub_component_managers_follow_new_bus_after_init(dish_manager_resources):
+    """The device's bus reaches the sub-component managers, and is handed over on Init."""
+    device_proxy, old_cm = dish_manager_resources
+    old_sub_cms = _tango_sub_component_managers(old_cm)
+    assert old_sub_cms
+    for key, sub_cm in old_sub_cms.items():
+        assert sub_cm._shared_bus is old_cm._shared_bus
+        assert sub_cm.observer_prefix == f"._component_manager.{key.lower()}."
+
+    device_proxy.Init()
+
+    device = cast(DishManager, DishManager.instances.get(device_proxy.name()))
+    new_cm = cast(DishManagerComponentManager, device.component_manager)
+    for sub_cm in old_sub_cms.values():
+        assert sub_cm._shared_bus is None
+    new_sub_cms = _tango_sub_component_managers(new_cm)
+    assert new_sub_cms.keys() == old_sub_cms.keys()
+    for key, sub_cm in new_sub_cms.items():
+        assert sub_cm is not old_sub_cms[key]
+        assert sub_cm._shared_bus is new_cm._shared_bus
+        assert sub_cm.observer_prefix == f"._component_manager.{key.lower()}."
