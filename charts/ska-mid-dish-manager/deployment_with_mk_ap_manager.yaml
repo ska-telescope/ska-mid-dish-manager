@@ -45,7 +45,7 @@ ska-mid-meerkat-ap-manager:
     image:
       registry: registry.gitlab.com/ska-telescope/mid-dish/ska-mid-meerkat-lmc
       image: ska-mid-meerkat-lmc
-      tag: 0.4.0-dev.c57a69522
+      tag: 0.4.0-dev.cbd4eec77
       pullPolicy: IfNotPresent
 
     # Configure MK AP server instance to connect to
