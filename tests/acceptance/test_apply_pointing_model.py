@@ -8,7 +8,9 @@ from typing import Any, Optional
 import pytest
 import tango
 from ska_control_model import ResultCode
+from ska_control_model.future import ControlMode
 
+from ska_mid_dish_manager.models.constants import AP_MANAGER_TRL_FAMILY_NAME
 from tests.utils import EventStore
 
 logging.basicConfig(level=logging.DEBUG)
@@ -78,9 +80,29 @@ def take_auth(ds_device_proxy):
 def test_best_case_json(
     band_selection: tuple[str, str, str],
     dish_manager_proxy: tango.DeviceProxy,
+    ds_device_fqdn: str,
+    ds_device_proxy: tango.DeviceProxy,
     event_store_class: Any,
 ) -> None:
     """Test that global pointing parameters are applied correctly from incoming JSON definition."""
+    # TODO: Remove after testing: Temp AP Manager connection state check --------------
+    if AP_MANAGER_TRL_FAMILY_NAME in ds_device_fqdn:
+        expected_control_mode = ControlMode.MONITOR_AND_CONTROL
+        current_control_mode = ControlMode(ds_device_proxy.read_attribute("controlMode").value)
+        if current_control_mode != expected_control_mode:
+            control_mode_events = event_store_class()
+            s_id = ds_device_proxy.subscribe_event(
+                "controlMode",
+                tango.EventType.CHANGE_EVENT,
+                control_mode_events,
+            )
+            try:
+                ds_device_proxy.write_attribute("controlMode", expected_control_mode)
+                control_mode_events.wait_for_value(expected_control_mode, timeout=30)
+            finally:
+                ds_device_proxy.unsubscribe_event(s_id)
+    # Temp AP Manager connection state check ------------------------------------------
+
     pointing_model_param_events = event_store_class()
     attribute, band_number, file_name = band_selection
     sub_id = dish_manager_proxy.subscribe_event(
