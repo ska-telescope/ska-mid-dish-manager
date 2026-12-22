@@ -3,6 +3,8 @@ import threading
 from unittest.mock import MagicMock
 
 import pytest
+import tango
+from ska_control_model.future import ControlMode
 
 from ska_mid_dish_manager.component_managers.dish_manager_cm import DishManagerComponentManager
 from ska_mid_dish_manager.models.constants import (
@@ -20,14 +22,11 @@ from ska_mid_dish_manager.models.constants import (
 LOGGER = logging.getLogger(__name__)
 
 
-# TODO: Remove after testing -  AP M doesn't seem to reconnect after this
-# tets runs stop_communicating on dish manager. It looks like subsequent test try to
-# call start_communicating but the start comms is ignored while the previous stop
-# request is being actioned
-@pytest.mark.acceptance
-@pytest.mark.skip
-def test_dish_manager_component_manager_threads_management(component_state_store, ds_device_fqdn):
-    """Test dish manager component mananger clears threads on stop communication."""
+@pytest.fixture
+def dish_manager_component_manager(
+    ds_device_fqdn,
+):
+    """Create the DM component manager and restore AP control mode after the test."""
     # Configure the dish structure FQDN properties based on the type (DS/AP) being tested.
     ds_manager_fqdn = ""
     ap_manager_fqdn = ""
@@ -36,7 +35,6 @@ def test_dish_manager_component_manager_threads_management(component_state_store
     else:
         ds_manager_fqdn = ds_device_fqdn
 
-    ds_device_trl = ds_device_fqdn
     mock_callable = MagicMock()
     cm = DishManagerComponentManager(
         LOGGER,
@@ -50,7 +48,7 @@ def test_dish_manager_component_manager_threads_management(component_state_store
         b5dc_device_fqdn=DEFAULT_B5DC_PROXY_TRL,
         action_timeout_s=DEFAULT_ACTION_TIMEOUT_S,
         communication_state_callback=mock_callable,
-        component_state_callback=component_state_store,
+        component_state_callback=mock_callable,
         wms_device_names=[],
         wind_stow_callback=mock_callable,
         default_watchdog_timeout=DEFAULT_WATCHDOG_TIMEOUT,
@@ -58,6 +56,31 @@ def test_dish_manager_component_manager_threads_management(component_state_store
         default_wind_gust_threshold=WIND_GUST_THRESHOLD_MPS,
     )
 
+    try:
+        yield cm
+    finally:
+        # Restore the APM - AP server connection after a short delay if the dish
+        # structure instance was the AP simulator
+        if ap_manager_fqdn:
+            ap_manager_proxy = tango.DeviceProxy(ap_manager_fqdn)
+            # Give the AP Manager sufficient time to complete its
+            # work after being called to stop_communicating earlier during the test
+            threading.Event().wait(timeout=10)
+            ap_manager_proxy.write_attribute("controlMode", ControlMode.MONITOR_AND_CONTROL)
+            assert (
+                ControlMode(ap_manager_proxy.read_attribute("controlMode").value)
+                == ControlMode.MONITOR_AND_CONTROL
+            )
+
+
+@pytest.mark.acceptance
+def test_dish_manager_component_manager_threads_management(
+    dish_manager_component_manager,
+    ds_device_fqdn,
+):
+    """Test that stopping the component manager clears its threads."""
+    cm = dish_manager_component_manager
+    ds_device_trl = ds_device_fqdn
     cm.start_communicating()
 
     threads = threading.enumerate()
